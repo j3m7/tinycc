@@ -1,0 +1,39 @@
+#!/bin/sh
+# thumb-asm-test.sh [thumb-tcc [directory for the files]]
+# Compares the assembler for Thumb-2 with the GNU assembler, and looks whether
+# it refuses what it has to. Needs arm-none-eabi-binutils.
+here=$(cd "$(dirname "$0")" && pwd)
+tcc=${1:-$here/../thumb-tcc}
+out=${2:-.}
+as=${AS:-arm-none-eabi-as}
+objcopy=${OBJCOPY:-arm-none-eabi-objcopy}
+bad=0
+
+"$tcc" -c "$here/thumb-asm-test.s" -o "$out/tcc.o" || exit 1
+"$as" -mthumb -o "$out/as.o" "$here/thumb-asm-test.s" || exit 1
+for t in tcc as; do
+    "$objcopy" -O binary -j .text "$out/$t.o" "$out/$t.bin" || exit 1
+done
+if ! cmp "$out/tcc.bin" "$out/as.bin"; then
+    for t in tcc as; do
+        "${OBJDUMP:-arm-none-eabi-objdump}" -d -z -M force-thumb "$out/$t.o" | sed 1,3d > "$out/$t.dis"
+    done
+    diff "$out/as.dis" "$out/tcc.dis"
+    bad=1
+fi
+
+while IFS='|' read -r message text; do
+    printf '\t.text\n\t%s\n' "$text" > "$out/bad.s"
+    if said=$("$tcc" -c "$out/bad.s" -o "$out/bad.o" 2>&1); then
+        echo "taken: $text"
+        bad=1
+    else
+        case $said in
+        *"bad.s:2: error: "*"$message"*) ;;
+        *) echo "wrong message for '$text': $said"; bad=1 ;;
+        esac
+    fi
+done < "$here/thumb-asm-bad.s"
+
+[ $bad = 0 ] && echo "thumb-asm: right"
+exit $bad

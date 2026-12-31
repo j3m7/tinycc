@@ -298,6 +298,21 @@ static uint32_t t2_strex(int rd, int rt, int rn, int off)
     return T2(0xe840 | rn, rt << 12 | rd << 8 | off >> 2);
 }
 
+/* of a byte or a halfword */
+static uint32_t t2_ldrexb(int half, int rt, int rn)
+{
+    if (!T2_REG(rt) || (unsigned)rn > T2_SP + 1)
+        return T2_NO;
+    return T2(0xe8d0 | rn, rt << 12 | (half ? 0xf5f : 0xf4f));
+}
+
+static uint32_t t2_strexb(int half, int rd, int rt, int rn)
+{
+    if (!T2_REG(rd) || !T2_REG(rt) || (unsigned)rn > T2_SP + 1 || rd == rn || rd == rt)
+        return T2_NO;
+    return T2(0xe8c0 | rn, rt << 12 | (half ? 0xf50 : 0xf40) | rd);
+}
+
 #define T2_DMB T2(0xf3bf, 0x8f5f)
 #define T2_NOP_W T2(0xf3af, 0x8000)
 
@@ -390,13 +405,21 @@ static uint32_t t2_vmem(int load, int dbl, int r, int rn, int off)
               (dbl ? r << 12 | 0xb00 : T2_VD2(r) | 0xa00) | (off < 0 ? -off : off) >> 2);
 }
 
-/* vpush and vpop of n registers from r on */
+/* vldm and vstm of n registers from r on; 'down' is the db form, which needs
+   the write back */
+static uint32_t t2_vmemm(int load, int down, int wb, int dbl, int rn, int r, int n)
+{
+    if (r < 0 || n < 1 || n > (dbl ? 16 : 32) || r + n > (dbl ? 16 : 32)
+        || (unsigned)rn > T2_SP || (down && !wb))
+        return T2_NO;
+    return T2((down ? 0xed00 : 0xec80) | (wb ? 0x20 : 0) | (load ? 0x10 : 0)
+              | (dbl ? 0 : T2_VD(r)) | rn,
+              dbl ? r << 12 | 0xb00 | n << 1 : T2_VD2(r) | 0xa00 | n);
+}
+
 static uint32_t t2_vpush(int pop, int dbl, int r, int n)
 {
-    if (r < 0 || n < 1 || n > (dbl ? 16 : 32) || r + n > (dbl ? 16 : 32))
-        return T2_NO;
-    return T2((pop ? 0xecbd : 0xed2d) | (dbl ? 0 : T2_VD(r)),
-              dbl ? r << 12 | 0xb00 | n << 1 : T2_VD2(r) | 0xa00 | n);
+    return t2_vmemm(pop, !pop, 1, dbl, T2_SP, r, n);
 }
 
 enum t2_vop { T2_VADD, T2_VSUB, T2_VMUL, T2_VNMUL, T2_VDIV };

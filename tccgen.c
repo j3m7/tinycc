@@ -8739,7 +8739,7 @@ static void gen_function(Sym *sym)
     func_old = sym->type.ref->f.func_type == FUNC_OLD;
 
     /* NOTE: we patch the symbol size later */
-    put_extern_sym(sym, cur_text_section, ind | THUMB_BIT, 0);
+    put_extern_sym(sym, cur_text_section, ind, 0);
 
     if (sym->type.ref->f.func_ctor)
         add_array (tcc_state, ".init_array", sym->c);

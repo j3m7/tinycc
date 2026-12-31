@@ -101,9 +101,6 @@ enum {
 
 #define CONFIG_TCC_CPUVER 8
 
-/* set in the address of a function */
-#define THUMB_BIT 1
-
 /******************************************************/
 #else /* ! TARGET_DEFS_ONLY */
 /******************************************************/
@@ -434,55 +431,74 @@ static int mem_op(int t, int load)
     return load ? T2_LDR : T2_STR;
 }
 
-/* load 'r' from value 'sv' */
-void load(int r, SValue *sv)
+/* load the core register rd from an integer value */
+static void load_int(int rd, SValue *sv)
 {
-    int v = sv->r & VT_VALMASK, ft = sv->type.t, base, off;
+    int v = sv->r & VT_VALMASK, base, off;
 
     if (sv->r & VT_LVAL) {
         base = lval_base(sv, &off);
-        if (is_float(ft))
-            vmem(1, is_dbl(ft), vfpr(r), base, off);
-        else
-            mem(mem_op(ft, 1), intr(r), base, off);
+        mem(mem_op(sv->type.t, 1), rd, base, off);
     } else if (v == VT_CONST) {
         if (sv->r & VT_SYM)
-            sym_addr(intr(r), sv->sym, sv->c.i);
+            sym_addr(rd, sv->sym, sv->c.i);
         else
-            load_const(intr(r), sv->c.i);
+            load_const(rd, sv->c.i);
     } else if (v == VT_LOCAL) {
-        add_const(intr(r), FP, sv->c.i);
+        add_const(rd, FP, sv->c.i);
     } else if (v == VT_CMP) {
         ot(t2_it(mapcc(sv->c.i), 1, 0)); /* ite */
-        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, 1));
-        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, 0));
+        ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, 1));
+        ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, 0));
     } else if (v == VT_JMP || v == VT_JMPI) {
         int t = v & 1;
-        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, t));
+        ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, t));
         ot(t2_b(0, 4)); /* over the next instruction */
         gsym(sv->c.i);
-        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, t ^ 1));
+        ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, t ^ 1));
     } else if (v < VT_CONST) {
-        if (is_float(ft))
-            vmov(is_dbl(ft), vfpr(r), vfpr(v));
-        else
-            mov(intr(r), intr(v));
+        mov(rd, intr(v));
     } else
+        tcc_error("load unimplemented!");
+}
+
+static void store_int(int rt, SValue *sv)
+{
+    int base, off;
+
+    base = lval_base(sv, &off);
+    mem(mem_op(sv->type.t, 0), rt, base, off);
+}
+
+/* load 'r' from value 'sv' */
+void load(int r, SValue *sv)
+{
+    int v = sv->r & VT_VALMASK, base, off;
+
+    if (!is_float(sv->type.t))
+        load_int(intr(r), sv);
+    else if (sv->r & VT_LVAL) {
+        base = lval_base(sv, &off);
+        vmem(1, is_dbl(sv->type.t), vfpr(r), base, off);
+    } else if (v < VT_CONST)
+        vmov(is_dbl(sv->type.t), vfpr(r), vfpr(v));
+    else
         tcc_error("load unimplemented!");
 }
 
 /* store register 'r' in lvalue 'v' */
 void store(int r, SValue *sv)
 {
-    int ft = sv->type.t, base, off;
+    int base, off;
 
     if (!(sv->r & VT_LVAL) && sv->r != VT_LOCAL)
         tcc_error("store unimplemented");
-    base = lval_base(sv, &off);
-    if (is_float(ft))
-        vmem(0, is_dbl(ft), vfpr(r), base, off);
-    else
-        mem(mem_op(ft, 0), intr(r), base, off);
+    if (!is_float(sv->type.t))
+        store_int(intr(r), sv);
+    else {
+        base = lval_base(sv, &off);
+        vmem(0, is_dbl(sv->type.t), vfpr(r), base, off);
+    }
 }
 
 static void gadd_sp(int val)

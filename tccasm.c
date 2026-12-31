@@ -23,6 +23,9 @@
 #ifdef CONFIG_TCC_ASM
 
 static Section *last_text_section; /* to handle .previous asm directive */
+#ifdef TCC_TARGET_THUMB
+static int asm_next_is_func; /* after .thumb_func */
+#endif
 static int asmgoto_n;
 
 static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global);
@@ -456,6 +459,17 @@ static Sym* asm_new_label1(TCCState *s1, int label, int is_local,
 
 static Sym* asm_new_label(TCCState *s1, int label, int is_local)
 {
+#ifdef TCC_TARGET_THUMB
+    if (asm_next_is_func && !is_local) {
+        Sym *sym = asm_new_label1(s1, label, 0, cur_text_section->sh_num, ind);
+        ElfSym *esym = elfsym(sym);
+        asm_next_is_func = 0;
+        if (IS_ASM_SYM(sym))
+            sym->type.t |= VT_ASM_FUNC;
+        esym->st_info = ELFW(ST_INFO)(ELFW(ST_BIND)(esym->st_info), STT_FUNC);
+        return sym;
+    }
+#endif
     return asm_new_label1(s1, label, is_local, cur_text_section->sh_num, ind);
 }
 
@@ -525,6 +539,10 @@ static void asm_parse_directive(TCCState *s1, int global)
         tok1 = tok;
         next();
         n = asm_int_expr(s1);
+#ifdef TCC_TARGET_THUMB
+        if (tok1 == TOK_ASMDIR_align)
+            tok1 = TOK_ASMDIR_p2align; /* as every assembler for ARM has it */
+#endif
         if (tok1 == TOK_ASMDIR_p2align)
         {
             if (n < 0 || n > 30)
@@ -600,10 +618,17 @@ static void asm_parse_directive(TCCState *s1, int global)
     case TOK_ASMDIR_byte:
         size = 1;
         goto asm_data;
+#ifdef TCC_TARGET_THUMB
+    case TOK_ASMDIR_hword:
+#else
     case TOK_ASMDIR_word:
+#endif
     case TOK_ASMDIR_short:
         size = 2;
         goto asm_data;
+#ifdef TCC_TARGET_THUMB
+    case TOK_ASMDIR_word:
+#endif
     case TOK_ASMDIR_long:
     case TOK_ASMDIR_int:
         size = 4;
@@ -1009,6 +1034,27 @@ static void asm_parse_directive(TCCState *s1, int global)
                 tcc_error("unknown .option '.%s'", get_tok_str(tok, NULL));
                 break;
         }
+        break;
+#endif
+#ifdef TCC_TARGET_THUMB
+    case TOK_ASMDIR_thumb_func: /* the next label is a function */
+        next();
+        asm_next_is_func = 1;
+        break;
+    case TOK_ASMDIR_thumb:
+        next();
+        break;
+    case TOK_ASMDIR_syntax:
+        next();
+        if (tok < TOK_IDENT || strcmp(get_tok_str(tok, NULL), "unified"))
+            tcc_error("only the unified syntax is supported");
+        next();
+        break;
+    case TOK_ASMDIR_arch: /* there is only one here */
+    case TOK_ASMDIR_cpu:
+    case TOK_ASMDIR_fpu:
+        while (tok != TOK_LINEFEED && tok != ';' && tok != TOK_EOF)
+            next();
         break;
 #endif
     /* TODO: Implement symvar support. FreeBSD >= 14 needs this */

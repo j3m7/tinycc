@@ -382,6 +382,7 @@ extern long double strtold (const char *__nptr, char **__endptr);
 #elif defined TCC_TARGET_THUMB
 # include "thumb-gen.c"
 # include "arm-link.c"
+# include "arm-asm.c"
 #elif defined TCC_TARGET_ARM
 # include "arm-gen.c"
 # include "arm-link.c"
@@ -403,10 +404,6 @@ extern long double strtold (const char *__nptr, char **__endptr);
 #error unknown target
 #endif
 #undef TARGET_DEFS_ONLY
-
-#ifndef THUMB_BIT
-# define THUMB_BIT 0
-#endif
 
 /* -------------------------------------------- */
 

@@ -225,6 +225,11 @@ ST_FUNC void tccelf_end_file(TCCState *s1)
 #endif
             sym->st_info = ELFW(ST_INFO)(sym_bind, sym_type);
         }
+#ifdef TCC_TARGET_THUMB
+        /* the address of a function says that it is Thumb code */
+        else if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC && sym->st_shndx < SHN_LORESERVE)
+            sym->st_value |= 1;
+#endif
         tr[i] = set_elf_sym(s, sym->st_value, sym->st_size, sym->st_info,
             sym->st_other, sym->st_shndx, (char*)s->link->data + sym->st_name);
     }

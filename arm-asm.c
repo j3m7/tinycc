@@ -35,6 +35,7 @@ ST_FUNC void gen_le32(int c);
 #define USING_GLOBALS
 #include "tcc.h"
 
+#ifndef TCC_TARGET_THUMB
 enum {
     OPT_REG32,
     OPT_REGSET32,
@@ -142,6 +143,8 @@ static void parse_operand(TCCState *s1, Operand *op)
         expect("operand");
 }
 
+#endif /* ndef TCC_TARGET_THUMB */
+
 /* XXX: make it faster ? */
 ST_FUNC void g(int c)
 {
@@ -182,6 +185,9 @@ ST_FUNC void gen_expr32(ExprValue *pe)
     gen_le32(pe->v);
 }
 
+#ifdef TCC_TARGET_THUMB
+# include "thumb-asm.c"
+#else
 static uint32_t condition_code_of_token(int token) {
     if (token < TOK_ASM_nopeq) {
         expect("condition-enabled instruction");
@@ -2604,6 +2610,8 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     }
 }
 
+#endif /* ndef TCC_TARGET_THUMB */
+
 ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
 {
     int r, reg, size, val;
@@ -2675,6 +2683,30 @@ ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
     }
 }
 
+#ifdef TCC_TARGET_THUMB
+/* registers have their real numbers here */
+# define asm_load load_int
+# define asm_store store_int
+static void asm_save_regs(int restore, uint32_t set)
+{
+    int r, n = 0;
+    for (r = 0; r < 16; r++)
+        n += set >> r & 1;
+    /* one more, to keep sp aligned to 8: any that the code leaves alone */
+    for (r = 4; n & 1 && r <= 11; r++)
+        if (!(set >> r & 1))
+            set |= 1 << r, n++;
+    ot(t2_memm(restore, !restore, 1, T2_SP, set));
+}
+#else
+# define asm_load load
+# define asm_store store
+static void asm_save_regs(int restore, uint32_t set)
+{
+    gen_le32((restore ? 0xe8bd0000 : 0xe92d0000) | set); // pop, push {...}
+}
+#endif
+
 /* generate prolog and epilog code for asm statement */
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
                           int nb_outputs, int is_output,
@@ -2706,7 +2738,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
     if (!is_output) { // prolog
         /* generate reg save code */
         if (saved_regset)
-            gen_le32(0xe92d0000 | saved_regset); // push {...}
+            asm_save_regs(0, saved_regset);
 
         /* generate load code */
         for(i = 0; i < nb_operands; i++) {
@@ -2720,10 +2752,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
                     sv = *op->vt;
                     sv.r = (sv.r & ~VT_VALMASK) | VT_LOCAL | VT_LVAL;
                     sv.type.t = VT_PTR;
-                    load(op->reg, &sv);
+                    asm_load(op->reg, &sv);
                 } else if (i >= nb_outputs || op->is_rw) { // not write-only
                     /* load value in register */
-                    load(op->reg, op->vt);
+                    asm_load(op->reg, op->vt);
                     if (op->is_llong)
                         tcc_error("long long not implemented");
                 }
@@ -2740,14 +2772,14 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
                         sv = *op->vt;
                         sv.r = (sv.r & ~VT_VALMASK) | VT_LOCAL;
                         sv.type.t = VT_PTR;
-                        load(out_reg, &sv);
+                        asm_load(out_reg, &sv);
 
                         sv = *op->vt;
                         sv.r = (sv.r & ~VT_VALMASK) | out_reg;
-                        store(op->reg, &sv);
+                        asm_store(op->reg, &sv);
                     }
                 } else {
-                    store(op->reg, op->vt);
+                    asm_store(op->reg, op->vt);
                     if (op->is_llong)
                         tcc_error("long long not implemented");
                 }
@@ -2756,7 +2788,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
 
         /* generate reg restore code */
         if (saved_regset)
-            gen_le32(0xe8bd0000 | saved_regset); // pop {...}
+            asm_save_regs(1, saved_regset);
     }
 }
 

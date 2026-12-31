@@ -441,6 +441,15 @@
  DEF_ASMDIR(short)
  DEF_ASMDIR(long)
  DEF_ASMDIR(int)
+#ifdef TCC_TARGET_THUMB
+ DEF_ASMDIR(hword)
+ DEF_ASMDIR(thumb_func)
+ DEF_ASMDIR(thumb)
+ DEF_ASMDIR(syntax)
+ DEF_ASMDIR(arch)
+ DEF_ASMDIR(cpu)
+ DEF_ASMDIR(fpu)
+#endif
  DEF_ASMDIR(symver)
  DEF_ASMDIR(reloc)
  DEF_ASMDIR(section)    /* must be last directive */

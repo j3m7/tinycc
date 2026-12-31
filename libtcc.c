@@ -36,6 +36,7 @@
 #elif defined(TCC_TARGET_THUMB)
 #include "thumb-gen.c"
 #include "arm-link.c"
+#include "arm-asm.c"
 #elif defined(TCC_TARGET_ARM)
 #include "arm-gen.c"
 #include "arm-link.c"
