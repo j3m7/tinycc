@@ -6839,6 +6839,10 @@ static void expr_cond(void)
         if (g) {
             u = tt;
         } else if (c < 0) {
+#ifdef TCC_TARGET_THUMB
+            if (sv.r == VT_CMP && sv.cmp_op > 1)
+                gen_flags(0);
+#endif
             u = gjmp(0);
             gsym(tt);
         } else
@@ -6866,6 +6870,10 @@ static void expr_cond(void)
             t1 = gvtst(0, 0);
             t2 = gjmp(0);
             gsym(u);
+#ifdef TCC_TARGET_THUMB
+            if (sv.r == VT_CMP && sv.cmp_op > 1)
+                gen_flags(1);
+#endif
             vpushv(&sv);
             /* combine jump targets of 2nd op with VT_CMP of 1st op */
             gvtst_set(0, t1);
@@ -6901,6 +6909,10 @@ static void expr_cond(void)
             tt = gjmp(0);
         }
         gsym(u);
+#ifdef TCC_TARGET_THUMB
+        if (c < 0 && sv.r == VT_CMP && sv.cmp_op > 1)
+            gen_flags(1);
+#endif
         if (c == 1)
           nocode_wanted--;
 
@@ -7568,6 +7580,10 @@ again:
         skip(')');
         sw->sv = *vtop--; /* save switch value */
         a = 0;
+#ifdef TCC_TARGET_THUMB
+        if (sw->sv.r == VT_CMP && sw->sv.cmp_op > 1)
+            gen_flags(0);
+#endif
         b = gjmp(0); /* jump to first case */
         lblock(&a, NULL);
         a = gjmp(a); /* add implicit break */
@@ -7578,6 +7594,10 @@ again:
             goto skip_switch;
         case_sort(sw);
         sw->bsym = NULL; /* marker for 32bit:gen_opl() */
+#ifdef TCC_TARGET_THUMB
+        if (sw->sv.r == VT_CMP && sw->sv.cmp_op > 1)
+            gen_flags(1);
+#endif
         vpushv(&sw->sv);
         gv(RC_INT);
         d = gcase(sw->p, sw->n, 0);

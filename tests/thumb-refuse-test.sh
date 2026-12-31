@@ -9,7 +9,7 @@ target|__attribute__((target("arm"))) void f(void) {}
 in a register|register int g __asm__("r9");
 aligned to 8 at most|int f(void) { _Alignas(16) int x; return (int)&x; }
 aligned to 8 at most|struct { _Alignas(16) int x; } g; int f(void) { __typeof__(g) h = g; return h.x; }
-can't be clobbered|void f(void) { __asm__("nop" : : : "r11"); }
+can't be clobbered|void f(void) { __asm__("nop" : : : "r7"); }
 thread-local|_Thread_local int x; int f(void) { return x; }
 unsupported option|int x;|-marm
 unsupported option|int x;|-mcpu=cortex-m0

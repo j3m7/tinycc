@@ -2653,7 +2653,11 @@ ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
         cstr_printf(add_str, "%d", val);
       no_offset:;
     } else if ((r & VT_VALMASK) == VT_LOCAL) {
+#ifdef TCC_TARGET_THUMB
+        cstr_printf(add_str, "[r%d,#%d]", FP, (int) sv->c.i + FP_TO);
+#else
         cstr_printf(add_str, "[fp,#%d]", (int) sv->c.i);
+#endif
     } else if (r & VT_LVAL) {
         reg = r & VT_VALMASK;
         if (reg >= VT_CONST)
@@ -2726,6 +2730,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
     ASMOperand *op;
     int i, reg;
     uint32_t saved_regset = 0;
+#ifdef TCC_TARGET_THUMB
+    func_fixed = 1; /* its labels and jumps are the text's */
+#endif
 
     // TODO: Check non-E ABI.
     // Note: Technically, r13 (sp) is also callee-saved--but that does not matter yet
@@ -2962,7 +2969,10 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
     /* sp cannot be used */
     regs_allocated[13] = REG_IN_MASK | REG_OUT_MASK;
     /* fp cannot be used yet */
-    regs_allocated[11] = REG_IN_MASK | REG_OUT_MASK;
+#ifndef TCC_TARGET_THUMB
+#define FP 11
+#endif
+    regs_allocated[FP] = REG_IN_MASK | REG_OUT_MASK;
 
     /* allocate registers and generate corresponding asm moves */
     for (i = 0; i < nb_operands; i++) {
@@ -3117,7 +3127,7 @@ ST_FUNC void asm_clobber(uint8_t *clobber_regs, const char *str)
         tcc_error("invalid clobber register '%s'", str);
     }
 #ifdef TCC_TARGET_THUMB
-    if (reg == 11 || reg == 13 || reg == 15)
+    if (reg == FP || reg == 13 || reg == 15)
         tcc_error("'%s' is needed and can't be clobbered", str);
 #endif
     clobber_regs[reg] = 1;

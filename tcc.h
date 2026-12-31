@@ -1555,6 +1555,8 @@ ST_FUNC int classify_x86_64_va_arg(CType *ty);
 #ifdef TCC_TARGET_THUMB
 ST_FUNC int arg_align(CType *type);
 ST_FUNC void gen_map(int kind);
+ST_FUNC void gen_flags(int back);
+ST_DATA int func_fixed;
 #ifdef CONFIG_TCC_ASM
 ST_FUNC void asm_it_end(void);
 #endif

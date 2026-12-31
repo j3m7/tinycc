@@ -146,7 +146,11 @@ ST_DATA const int reg_classes[NB_REGS] = {
     /* d7/s14 */ RC_FLOAT | RC_F(7),
 };
 
-#define FP 11
+/* r7 is the frame pointer, as usual in Thumb code: the short loads and stores
+   reach r0 to r7 only, and up to 124 bytes above. So it points below the frame's
+   middle: a place at x from there, as the compiler counts, is at FP_TO + x. */
+#define FP 7
+#define FP_TO 96
 #define IP 12
 
 static int func_sub_sp_offset; /* where the frame's size is written later */
@@ -238,7 +242,7 @@ ST_FUNC void gen_map(int kind)
                 s->sh_num, kind == 't' ? "$t" : "$d");
 }
 
-static void ot(uint32_t x)
+static void emit(uint32_t x)
 {
     if (nocode_wanted)
         return;
@@ -253,6 +257,87 @@ static void ot(uint32_t x)
         put_t2(ind, x);
         ind += 4;
     }
+}
+
+/* What became of the flags. Most short instructions set them, and stand only
+   where nobody wants them. That is known by counting along here, and checked:
+   who uses flags that such an instruction has overwritten stops the compiler. */
+static enum { FLAGS_FREE, FLAGS_WANTED, FLAGS_USED } flags;
+static int flags_lost, it_left_gen;
+
+static void flags_free(void)
+{
+    if (!nocode_wanted)
+        flags = FLAGS_FREE, flags_lost = 1;
+}
+
+static void flags_use(void)
+{
+    if (nocode_wanted)
+        return;
+    if (flags_lost)
+        tcc_error("compiler error! the flags are lost");
+    flags = FLAGS_USED; /* and maybe by the next one too */
+}
+
+/* A comparison waits in the flags while other code is made, which is jumped
+   over: at the jump (back = 0), and where it arrives (1). */
+ST_FUNC void gen_flags(int back)
+{
+    if (back)
+        flags = FLAGS_WANTED, flags_lost = 0;
+    else
+        flags_use();
+}
+
+/* The jumps of a function, and the place where its frame is made. All have 4
+   bytes at first, as their targets aren't known; short_jumps() closes the gaps
+   when the function is complete. */
+#define IS_FRAME 15
+static struct jump { int at, to, k; uint32_t frame; unsigned char cond, old, size; } *jumps;
+static int nb_jumps, jumps_room;
+static int func_start, func_syms, func_relocs; /* where its own begin */
+ST_DATA int func_fixed; /* its code can't be moved */
+
+static struct jump *add_jump(int at, int to, int cond, int size)
+{
+    struct jump *j;
+    if (nb_jumps == jumps_room)
+        jumps = tcc_realloc(jumps, (jumps_room = jumps_room * 2 + 64) * sizeof *jumps);
+    j = &jumps[nb_jumps++];
+    j->at = at, j->to = to, j->cond = cond, j->old = size, j->size = 0;
+    return j;
+}
+
+/* output an instruction, a short one if there is one */
+static void ot(uint32_t x)
+{
+    uint32_t n, a = x >> 16;
+    int op = a >> 5 & 15, dp, s;
+
+    if (nocode_wanted || x == T2_NO) {
+        emit(x);
+        return;
+    }
+    dp = ((a & 0xfa00) == 0xf000 && !(x & 0x8000)) || (a & 0xfe00) == 0xea00;
+    s = ((dp || (a & 0xff80) == 0xfa00) && a >> 4 & 1) || x == T2_VMRS;
+    if ((dp && (op == T2_ADC || op == T2_SBC)) || ((x & ~0xffu) == 0xbf00 && x & 15))
+        flags_use();
+    else if (flags == FLAGS_USED && !it_left_gen)
+        flags = FLAGS_FREE;
+
+    n = t2_narrow(x, it_left_gen > 0, flags == FLAGS_FREE);
+    if (s)
+        flags = FLAGS_WANTED, flags_lost = 0;
+    else if (n != x && !it_left_gen && t2_narrow(x, 0, 0) == x)
+        flags_lost = 1;
+    emit(n);
+
+    if (it_left_gen)
+        it_left_gen--;
+    else if ((x & ~0xffu) == 0xbf00 && x & 15)
+        for (it_left_gen = 4; !(x & 1); x >>= 1)
+            it_left_gen--;
 }
 
 /* the same, and 0 when there is none */
@@ -331,6 +416,7 @@ static void sym_addr(int rd, Sym *sym, int c)
     if (sym->a.weak) {
         /* It may stay undefined, and must then be 0 wherever the program is
            loaded: from a word that the linker writes. */
+        func_fixed = 1; /* the word stays at a multiple of 4 */
         if (ind & 2)
             ot(T2_NOP);
         ot(t2_ldr_pc(rd, 4));
@@ -450,11 +536,11 @@ static int lval_base(SValue *sv, int *off)
 
     *off = 0;
     if (v == VT_LOCAL) {
-        *off = c;
+        *off = c + FP_TO;
         return FP;
     }
     if (v == VT_LLOCAL) {
-        mem(T2_LDR, T2_LR, FP, c);
+        mem(T2_LDR, T2_LR, FP, c + FP_TO);
         return T2_LR;
     }
     if (v == VT_CONST) {
@@ -497,16 +583,21 @@ static void load_int(int rd, SValue *sv)
         else
             load_const(rd, sv->c.i);
     } else if (v == VT_LOCAL) {
-        add_const(rd, FP, sv->c.i);
+        add_const(rd, FP, sv->c.i + FP_TO);
     } else if (v == VT_CMP) {
         ot(t2_it(mapcc(sv->c.i), 1, 0)); /* ite */
         ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, 1));
         ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, 0));
     } else if (v == VT_JMP || v == VT_JMPI) {
         int t = v & 1;
+        flags_free();
         ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, t));
-        ot(t2_b(0, 4)); /* over the next instruction */
+        if (rd < 8)
+            emit(0xe000); /* b over the next instruction, which is short */
+        else
+            emit(t2_b(0, 4));
         gsym(sv->c.i);
+        flags_free();
         ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, t ^ 1));
     } else if (v < VT_CONST) {
         mov(rd, intr(v));
@@ -572,6 +663,7 @@ static void call_sym(Sym *sym, int outside)
     (void)outside;
     greloc(cur_text_section, sym, ind, R_ARM_THM_PC22);
     ot(t2_b(1, -4)); /* bl */
+    flags_free();
 }
 
 /* Calls the function that a pointer in register r points to. What such a
@@ -579,6 +671,7 @@ static void call_sym(Sym *sym, int outside)
 static void call_ptr(int r)
 {
     ot(t2_bx(1, r));
+    flags_free();
 }
 
 /* the function on top of the value stack */
@@ -862,9 +955,13 @@ void gfunc_prolog(Sym *func_sym)
     Sym *sym, *s;
     int n, size, align, rs, addr;
     int struct_ret = 0;
+    Section *rel = cur_text_section->reloc;
     int pn, sn; /* the next word in core registers, on the stack */
     CType ret_type;
 
+    nb_jumps = 0, func_fixed = 0, func_start = ind;
+    func_syms = symtab_section->data_offset;
+    func_relocs = rel ? rel->data_offset : 0;
     sym = func_sym->type.ref;
     if ((func_vt.t & VT_BTYPE) == VT_STRUCT
         && !gfunc_sret(&func_vt, func_var, &ret_type, &align, &rs)) {
@@ -883,7 +980,8 @@ void gfunc_prolog(Sym *func_sym)
         ot(t2_memm(0, 1, 1, T2_SP, (1 << n) - 1)); /* push {r0...} */
     func_nb_saved = n;
     ot(t2_memm(0, 1, 1, T2_SP, 1 << FP | 1 << T2_LR));
-    mov(FP, T2_SP);
+    flags_free();
+    add_const(FP, T2_SP, -FP_TO);
     func_sub_sp_offset = ind;
     ot(T2_NOP_W); /* leave space for stack adjustment in epilog */
 
@@ -908,36 +1006,144 @@ void gfunc_prolog(Sym *func_sym)
     loc = 0;
 }
 
+static int jump_order(const void *a, const void *b)
+{
+    return ((const struct jump *)a)->at - ((const struct jump *)b)->at;
+}
+
+/* how many of the jumps are before a place */
+static int jumps_before(int at)
+{
+    int a = 0, b = nb_jumps, m;
+    while (a < b)
+        if (jumps[m = (a + b) / 2].at < at)
+            a = m + 1;
+        else
+            b = m;
+    return a;
+}
+
+/* where the code from 'at' has gone; 'gone' has the bytes taken away */
+static int moved(const int *gone, int at)
+{
+    return at - gone[jumps_before(at)];
+}
+
+/* Make every jump as short as its distance allows, which is 0 bytes for one to
+   the next instruction, and close the gaps. A jump starts without bytes and
+   grows while it doesn't reach; none has to shrink again, as others only grow. */
+static void short_jumps(void)
+{
+    uint8_t *code = cur_text_section->data;
+    Section *rel = cur_text_section->reloc;
+    int i, off, size, again, from, to, *gone;
+    struct jump *j;
+    ElfW(Sym) *sym;
+    ElfW_Rel *r;
+    Sym *s;
+
+    if (func_fixed || tcc_state->do_debug || tcc_state->test_coverage)
+        return;
+    qsort(jumps, nb_jumps, sizeof *jumps, jump_order);
+    gone = tcc_mallocz((nb_jumps + 1) * sizeof *gone);
+    for (i = 0; i < nb_jumps; i++) {
+        j = &jumps[i];
+        j->k = jumps_before(j->to);
+        if (j->cond == IS_FRAME)
+            j->size = !j->frame ? 0 : j->frame < 0x10000 ? 2 : 4;
+        if (i && j->at < j[-1].at + j[-1].old)
+            tcc_error("compiler error! two jumps in one place");
+    }
+    do {
+        again = 0;
+        for (i = 0; i < nb_jumps; i++)
+            gone[i + 1] = gone[i] + jumps[i].old - jumps[i].size;
+        for (i = 0; i < nb_jumps; i++) {
+            j = &jumps[i];
+            if (j->cond == IS_FRAME)
+                continue;
+            from = j->at - gone[i], to = j->to - gone[j->k];
+            off = to - (from + 4);
+            size = j->cond == 14 ? 2048 : 256;
+            size = to == from && j->to > j->at ? 0 : off >= -size && off < size ? 2 : 4;
+            if (size > j->size)
+                j->size = size, again = 1;
+        }
+    } while (again);
+
+    from = to = func_start;
+    for (i = 0; i <= nb_jumps; i++) {
+        uint32_t x;
+        size = (i < nb_jumps ? jumps[i].at : ind) - from;
+        memmove(code + to, code + from, size);
+        from += size, to += size;
+        if (i == nb_jumps)
+            break;
+        j = &jumps[i];
+        off = j->to - gone[j->k] - (to + 4);
+        if (j->cond == IS_FRAME)
+            x = j->frame;
+        else if (j->size == 2)
+            x = j->cond == 14 ? 0xe000 | (off >> 1 & 0x7ff) : 0xd000 | j->cond << 8 | (off >> 1 & 0xff);
+        else
+            x = j->cond == 14 ? t2_b(0, off) : t2_bcc(j->cond, off);
+        if (j->size == 2)
+            write16le(code + to, x);
+        else if (j->size == 4)
+            put_t2(to, x);
+        from += j->old, to += j->size;
+    }
+
+    /* all that knows a place in the code */
+    if (rel)
+        for (r = (ElfW_Rel *)(rel->data + func_relocs); r < (ElfW_Rel *)(rel->data + rel->data_offset); r++)
+            r->r_offset = moved(gone, r->r_offset);
+    for (sym = (ElfW(Sym) *)(symtab_section->data + func_syms); sym < (ElfW(Sym) *)(symtab_section->data + symtab_section->data_offset); sym++)
+        if (sym->st_shndx == cur_text_section->sh_num)
+            sym->st_value = moved(gone, sym->st_value & ~1) | (sym->st_value & 1);
+    for (s = global_label_stack; s; s = s->prev)
+        s->jind = moved(gone, s->jind);
+    ind = to;
+    tcc_free(gone);
+}
+
 /* generate function epilog */
 void gfunc_epilog(void)
 {
     int size, at;
+    uint32_t x;
 
     if (is_float(func_vt.t))
         ot(is_dbl(func_vt.t) ? t2_vmov_core2(1, 0, 0, 1) : t2_vmov_core(1, 0, 0));
+    flags_free();
+    add_const(FP, FP, FP_TO);
     mov(T2_SP, FP);
     if (func_nb_saved) {
-        ot(t2_memm(1, 0, 1, T2_SP, 1 << FP | 1 << T2_LR));
-        gadd_sp(func_nb_saved * 4);
-        ot(t2_bx(0, T2_LR));
+        ot(t2_mem_wb(T2_LDR, 0, FP, T2_SP, 4));
+        ot(t2_mem_wb(T2_LDR, 0, T2_PC, T2_SP, 4 + func_nb_saved * 4));
     } else
         ot(t2_memm(1, 0, 1, T2_SP, 1 << FP | 1 << T2_PC));
 
     size = (-loc + 7) & -8;
-    if (!size || nocode_wanted)
+    if (nocode_wanted)
         return;
     at = func_sub_sp_offset;
-    if (t2_const(size) >= 0)
-        put_t2(at, t2_dp_imm(T2_SUB, 0, T2_SP, T2_SP, size));
-    else if (size <= 4095)
-        put_t2(at, t2_addw(1, T2_SP, T2_SP, size));
-    else {
+    x = 0;
+    if (size > 4095) {
         /* too large for one instruction: it is done here */
         put_t2(at, t2_b(0, ind - (at + 4)));
         load_const(IP, size);
         ot(t2_dp_reg(T2_SUB, 0, T2_SP, T2_SP, IP, T2_LSL, 0));
         ot(t2_b(0, at + 4 - (ind + 4)));
+        func_fixed = 1;
+    } else if (size) {
+        x = t2_const(size) >= 0 ? t2_dp_imm(T2_SUB, 0, T2_SP, T2_SP, size)
+            : t2_addw(1, T2_SP, T2_SP, size);
+        put_t2(at, x);
+        x = t2_narrow(x, 0, 0);
     }
+    add_jump(at, at, IS_FRAME, 4)->frame = x;
+    short_jumps();
 }
 
 ST_FUNC void gen_fill_nops(int bytes)
@@ -964,6 +1170,8 @@ static int gjmp_link(int cond, int t)
         return t;
     if (t & ~0x1ffffffe)
         tcc_error("compiler error! jump list");
+    if (cond < 14)
+        flags_use();
     o32('t', (uint32_t)cond << 28 | t >> 1);
     return r;
 }
@@ -986,6 +1194,7 @@ void gsym_addr(int t, int a)
             tcc_error("function too large: a jump over %d bytes", off);
         off = LINK_NEXT(read32le(cur_text_section->data + t));
         put_t2(t, x);
+        add_jump(t, a, cond, 4);
         t = off;
     }
 }
@@ -999,7 +1208,10 @@ ST_FUNC int gjmp(int t)
 /* generate a jump to a fixed address */
 ST_FUNC void gjmp_addr(int a)
 {
-    ot(t2_b(0, a - (ind + 4)));
+    int off = a - (ind + 4);
+    if (!nocode_wanted)
+        add_jump(ind, a, 14, off >= -2048 && off < 2048 ? 2 : 4);
+    emit(off >= -2048 && off < 2048 ? 0xe000 | (off >> 1 & 0x7ff) : t2_b(0, off));
 }
 
 ST_FUNC int gjmp_cond(int op, int t)
@@ -1344,13 +1556,13 @@ void ggoto(void)
 /* Save the stack pointer onto the stack and return the location of its address */
 ST_FUNC void gen_vla_sp_save(int addr)
 {
-    mem(T2_STR, T2_SP, FP, addr);
+    mem(T2_STR, T2_SP, FP, addr + FP_TO);
 }
 
 /* Restore the SP from a location on the stack */
 ST_FUNC void gen_vla_sp_restore(int addr)
 {
-    mem(T2_LDR, T2_SP, FP, addr);
+    mem(T2_LDR, T2_SP, FP, addr + FP_TO);
 }
 
 /* Subtract from the stack pointer, and push the resulting value onto the stack */

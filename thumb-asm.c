@@ -761,7 +761,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
             x = x << 1 | (name[i] == 't');
             it_conds |= (c ^ (name[i] == 'e')) << 4 * (i - 1);
         }
-        ot(t2_it(c, len - 2, x));
+        emit(t2_it(c, len - 2, x));
         it_left = len - 1;
         return;
     }
@@ -790,5 +790,5 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
         tcc_error("'%s' has no form for these operands", name);
     if (it_left && asm_jumps(in, x)) /* (unpredictable, the manual says at IT) */
         tcc_error("'%s' has to be the last of its it block", name);
-    ot(x);
+    emit(x);
 }

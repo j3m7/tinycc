@@ -22,7 +22,8 @@
    halfword in the upper 16 bits, or T2_NO when the form has no encoding for
    these operands or the architecture calls it unpredictable. The caller then
    takes another form or stops; nothing here guesses. An instruction below
-   0x10000 has 16 bits. Only those are used that have no 32 bit form.
+   0x10000 has 16 bits. Only those are made here that have no 32 bit form;
+   t2_narrow(), at the end, makes the others of the 32 bit ones.
 
    tests/thumb-enc-test.sh compares every form with the GNU assembler. */
 
@@ -467,4 +468,160 @@ static uint32_t t2_vmov_core2(int to_core, int d, int r, int r2)
     if ((unsigned)d > 15 || !T2_REG(r) || !T2_REG(r2) || (to_core && r == r2))
         return T2_NO;
     return T2((to_core ? 0xec50 : 0xec40) | r2, r << 12 | 0xb10 | d);
+}
+
+/* the value of a "modified immediate" i:imm3:imm8 */
+static uint32_t t2_const_value(uint32_t x)
+{
+    uint32_t b = x & 0xff;
+    switch (x >> 8 & 15) {
+    case 0: return b;
+    case 1: return b | b << 16;
+    case 2: return b << 8 | b << 24;
+    case 3: return b * 0x01010101u;
+    }
+    b = (x & 0x7f) | 0x80;
+    return b >> (x >> 7 & 31) | b << (32 - (x >> 7 & 31));
+}
+
+/* the 16 bit number of a data processing instruction on two low registers */
+static int t2_dp16(int op)
+{
+    switch (op) {
+    case T2_AND: return 0;
+    case T2_EOR: return 1;
+    case T2_ADC: return 5;
+    case T2_SBC: return 6;
+    case T2_ORR: return 12;
+    case T2_BIC: return 14;
+    }
+    return -1;
+}
+
+/* The 16 bit instruction that does the same as the 32 bit one x, or x. Most of
+   the short ones set the flags, but not in an it block: 'it' says that this is
+   in one, and 'flags' that nobody wants the flags. */
+static uint32_t t2_narrow(uint32_t x, int it, int flags)
+{
+    uint32_t a = x >> 16, b = x & 0xffff, c;
+    int rn = a & 15, rt = b >> 12, rd = b >> 8 & 15, rm = b & 15;
+    int s = a >> 4 & 1, op = a >> 5 & 15, n;
+    /* may an instruction that sets the flags outside of an it block stand here? */
+    int can = it ? !s : s || flags;
+#define LOW(r) ((r) < 8)
+
+    switch (a & 0xfff0) {
+    case 0xf8d0: case 0xf8c0: /* ldr, str rt, [rn, #c] */
+        c = b & 0xfff;
+        n = (a >> 4 & 1) << 11;
+        if (c & 3 || !LOW(rt))
+            return x;
+        if (rn == T2_SP)
+            return c > 1020 ? x : 0x9000 | n | rt << 8 | c >> 2;
+        return c > 124 || !LOW(rn) ? x : 0x6000 | n | c << 4 | rn << 3 | rt;
+    case 0xf8b0: case 0xf8a0: /* ldrh, strh */
+        c = b & 0xfff;
+        n = (a >> 4 & 1) << 11;
+        return c & 1 || c > 62 || !LOW(rt) || !LOW(rn) ? x : 0x8000 | n | c << 5 | rn << 3 | rt;
+    case 0xf890: case 0xf880: /* ldrb, strb */
+        c = b & 0xfff;
+        n = (a >> 4 & 1) << 11;
+        return c > 31 || !LOW(rt) || !LOW(rn) ? x : 0x7000 | n | c << 6 | rn << 3 | rt;
+    case 0xf840: /* str rt, [sp, #-4]! */
+        return rn == T2_SP && LOW(rt) && (b & 0xfff) == 0xd04 ? 0xb400 | 1 << rt : x;
+    case 0xf850: /* ldr rt, [sp], #4 */
+        return rn == T2_SP && LOW(rt) && (b & 0xfff) == 0xb04 ? 0xbc00 | 1 << rt : x;
+    case 0xfb00: /* mul rt=15, rd, rn, rm */
+        if (b >> 4 != (0xf00 | rd << 4) || !LOW(rd) || !LOW(rn) || !LOW(rm) || !can)
+            return x;
+        return rd == rm ? 0x4340 | rn << 3 | rd : rd == rn ? 0x4340 | rm << 3 | rd : x;
+    }
+    if (a == 0xe92d && !(b & 0xbf00))
+        return 0xb400 | (b >> T2_LR & 1) << 8 | (b & 0xff);
+    if (a == 0xe8bd && !(b & 0x7f00))
+        return 0xbc00 | (b >> T2_PC) << 8 | (b & 0xff);
+    if ((b & 0xf0f0) == 0xf080 && LOW(rd) && LOW(rm))
+        switch (a) {
+        case 0xfa0f: return 0xb200 | rm << 3 | rd; /* sxth */
+        case 0xfa4f: return 0xb240 | rm << 3 | rd;
+        case 0xfa1f: return 0xb280 | rm << 3 | rd;
+        case 0xfa5f: return 0xb2c0 | rm << 3 | rd;
+        }
+
+    if ((a & 0xfa00) == 0xf000 && !(b & 0x8000)) { /* with a constant */
+        c = t2_const_value((a >> 10 & 1) << 11 | (b >> 12 & 7) << 8 | (b & 0xff));
+        if (op == T2_SUB && rd == T2_PC) /* cmp */
+            return LOW(rn) && c < 256 ? 0x2800 | rn << 8 | c : x;
+        if (op == T2_ORR && rn == T2_PC && !(s && c & 0x80000000)) /* mov */
+            return LOW(rd) && c < 256 && can ? 0x2000 | rd << 8 | c : x;
+        if (op == T2_RSB && !c && LOW(rd) && LOW(rn) && can)
+            return 0x4240 | rn << 3 | rd;
+        if (op != T2_ADD && op != T2_SUB)
+            return x;
+        n = op == T2_SUB;
+        if (rn == T2_SP && !s && !(c & 3)) {
+            if (rd == T2_SP && c <= 508)
+                return 0xb000 | n << 7 | c >> 2;
+            if (LOW(rd) && c <= 1020 && !n)
+                return 0xa800 | rd << 8 | c >> 2;
+        }
+        if (LOW(rd) && LOW(rn) && can) {
+            if (c < 8)
+                return 0x1c00 | n << 9 | c << 6 | rn << 3 | rd;
+            if (rd == rn && c < 256)
+                return 0x3000 | n << 11 | rd << 8 | c;
+        }
+        return x;
+    }
+
+    if ((a & 0xfe00) == 0xea00 && !(b & 0x8000)) { /* with a register */
+        int type = b >> 4 & 3;
+        n = (b >> 12 & 7) << 2 | (b >> 6 & 3);
+        if (op == T2_ORR && rn == T2_PC) { /* mov, or a shift */
+            if (type == T2_LSL && !n) {
+                if (!s && rd != T2_PC && rm != T2_PC)
+                    return 0x4600 | (rd & 8) << 4 | rm << 3 | (rd & 7);
+                return x;
+            }
+            if (type == T2_ROR || !LOW(rd) || !LOW(rm) || !can)
+                return x;
+            return type << 11 | n << 6 | rm << 3 | rd;
+        }
+        if (type || n)
+            return x;
+        if (op == T2_ORN && rn == T2_PC)
+            return LOW(rd) && LOW(rm) && can ? 0x43c0 | rm << 3 | rd : x;
+        if (op == T2_SUB && rd == T2_PC) {
+            if (LOW(rn) && LOW(rm))
+                return 0x4280 | rm << 3 | rn;
+            return rm == T2_PC || rm == T2_SP || rn == T2_SP ? x : 0x4500 | (rn & 8) << 4 | rm << 3 | (rn & 7);
+        }
+        if (op == T2_AND && rd == T2_PC)
+            return LOW(rn) && LOW(rm) ? 0x4200 | rm << 3 | rn : x;
+        if (op == T2_ADD || op == T2_SUB) {
+            if (LOW(rd) && LOW(rn) && LOW(rm) && can)
+                return 0x1800 | (op == T2_SUB) << 9 | rm << 6 | rn << 3 | rd;
+            if (op == T2_ADD && !s && rd != T2_PC && rd != T2_SP && rn != T2_SP && rm != T2_SP) {
+                if (rd == rn)
+                    return 0x4400 | (rd & 8) << 4 | rm << 3 | (rd & 7);
+                if (rd == rm)
+                    return 0x4400 | (rd & 8) << 4 | rn << 3 | (rd & 7);
+            }
+            return x;
+        }
+        if (t2_dp16(op) < 0 || !LOW(rd) || !LOW(rn) || !LOW(rm) || !can)
+            return x;
+        if (rd == rn)
+            return 0x4000 | t2_dp16(op) << 6 | rm << 3 | rd;
+        if (rd == rm && op != T2_BIC && op != T2_SBC)
+            return 0x4000 | t2_dp16(op) << 6 | rn << 3 | rd;
+        return x;
+    }
+    if ((a & 0xff80) == 0xfa00 && (b & 0xf0f0) == 0xf000) { /* a shift by a register */
+        int type = a >> 5 & 3;
+        static const unsigned char no[] = { 2, 3, 4, 7 };
+        return rd == rn && LOW(rd) && LOW(rm) && can ? 0x4000 | no[type] << 6 | rm << 3 | rd : x;
+    }
+    return x;
+#undef LOW
 }
