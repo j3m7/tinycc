@@ -267,6 +267,11 @@ static void branches(void)
                 }
             }
     }
+    for (m = 0; m < 13; m++)
+        for (i = -4; i <= 132; i++) {
+            form(t2_cbz(0, m, i), "cbz %s, .%+d", reg[m], i + 4);
+            form(t2_cbz(1, m, i), "cbnz %s, .%+d", reg[m], i + 4);
+        }
     for (m = 0; m < 15; m++) {
         if (refused && m == T2_SP)
             continue; /* the assembler takes sp; the architecture advises against it */

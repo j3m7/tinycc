@@ -8,7 +8,7 @@ calls = []; k = 0
 def fill(size):     # x += 1 has 6 bytes, y = x has 4
     a = size // 6 if size % 6 == 0 else size // 6 - (1 if size % 6 == 2 else 0); rest = size - 6 * a
     return "x += 1; " * a + "y = x; " * (rest // 4), a
-for middle in (244, 2036):
+for middle in (118, 244, 2036):
     for size in range(middle - 40, middle + 40, 2):
         code, a = fill(size)
         # over it when c is 0; back over it; both, with a call and a table of labels

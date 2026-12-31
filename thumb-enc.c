@@ -340,6 +340,15 @@ static uint32_t t2_bcc(int cond, int off)
               0x8000 | (u >> 18 & 1) << 13 | (u >> 19 & 1) << 11 | (u >> 1 & 0x7ff));
 }
 
+/* cbz rn, or cbnz, to its address + 4 + off: 16 bits, forward only ("CBNZ, CBZ"
+   in the Armv8-M manual) */
+static uint32_t t2_cbz(int nonzero, int rn, int off)
+{
+    if (rn > 7 || (off & 1) || off < 0 || off > 126)
+        return T2_NO;
+    return 0xb100 | nonzero << 11 | (off >> 6 & 1) << 9 | (off >> 1 & 31) << 3 | rn;
+}
+
 /* what a branch of the forms above adds to its address + 4 */
 static int t2_branch_off(uint32_t x)
 {

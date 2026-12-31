@@ -275,6 +275,14 @@ static void emit(uint32_t x)
 static enum { FLAGS_FREE, FLAGS_WANTED, FLAGS_USED } flags;
 static int flags_lost, it_left_gen;
 
+/* 'cmp rn, #0' and beq or bne right behind it can become cbz or cbnz, when the
+   distance is known: short_jumps() does that. These don't set the flags, so a
+   further use of the comparison takes the pair off the list again. */
+static struct zero { int at, reg; } *zeros; /* where the jump is */
+static int nb_zeros, zeros_room;
+static int zero_end, zero_reg; /* behind the comparison that was just made */
+static int zero_last; /* the last one of the list has the flags' comparison */
+
 static void flags_free(void)
 {
     if (!nocode_wanted)
@@ -287,6 +295,7 @@ static void flags_use(void)
         return;
     if (flags_lost)
         tcc_error("compiler error! the flags are lost");
+    nb_zeros -= zero_last, zero_last = 0, zero_end = 0;
     flags = FLAGS_USED; /* and maybe by the next one too */
 }
 
@@ -304,7 +313,7 @@ ST_FUNC void gen_flags(int back)
    bytes at first, as their targets aren't known; short_jumps() closes the gaps
    when the function is complete. */
 #define IS_FRAME 15
-static struct jump { int at, to, k; uint32_t frame; unsigned char cond, old, size; } *jumps;
+static struct jump { int at, to, k; uint32_t frame; unsigned char cond, old, size, zero; } *jumps;
 static int nb_jumps, jumps_room;
 static int func_start, func_syms, func_relocs; /* where its own begin */
 ST_DATA int func_fixed; /* its code can't be moved */
@@ -315,7 +324,7 @@ static struct jump *add_jump(int at, int to, int cond, int size)
     if (nb_jumps == jumps_room)
         jumps = tcc_realloc(jumps, (jumps_room = jumps_room * 2 + 64) * sizeof *jumps);
     j = &jumps[nb_jumps++];
-    j->at = at, j->to = to, j->cond = cond, j->old = size, j->size = 0;
+    j->at = at, j->to = to, j->cond = cond, j->old = size, j->size = 0, j->zero = 0;
     return j;
 }
 
@@ -338,7 +347,7 @@ static void ot(uint32_t x)
 
     n = t2_narrow(x, it_left_gen > 0, flags == FLAGS_FREE);
     if (s)
-        flags = FLAGS_WANTED, flags_lost = 0;
+        flags = FLAGS_WANTED, flags_lost = 0, zero_last = 0;
     else if (n != x && !it_left_gen && t2_narrow(x, 0, 0) == x)
         flags_lost = 1;
     emit(n);
@@ -1029,6 +1038,7 @@ void gfunc_prolog(Sym *func_sym)
     CType ret_type;
 
     nb_jumps = 0, func_fixed = 0, func_start = ind;
+    nb_zeros = 0, zero_last = 0, zero_end = 0;
     func_syms = symtab_section->data_offset;
     func_relocs = rel ? rel->data_offset : 0;
     sym = func_sym->type.ref;
@@ -1100,7 +1110,9 @@ static int moved(const int *gone, int at)
 
 /* Make every jump as short as its distance allows, which is 0 bytes for one to
    the next instruction, and close the gaps. A jump starts without bytes and
-   grows while it doesn't reach; none has to shrink again, as others only grow. */
+   grows while it doesn't reach; none has to shrink again, as others only grow.
+   A comparison with 0 before a jump is a part of it: they are 0 bytes, or 2 as
+   cbz or cbnz, which go forward only and up to 126 bytes, or both stand. */
 static void short_jumps(void)
 {
     uint8_t *code = cur_text_section->data;
@@ -1114,6 +1126,13 @@ static void short_jumps(void)
     if (func_fixed || tcc_state->do_debug || tcc_state->test_coverage)
         return;
     qsort(jumps, nb_jumps, sizeof *jumps, jump_order);
+    for (i = 0; i < nb_zeros; i++) {
+        int at = zeros[i].at, n = jumps_before(at);
+        j = &jumps[n];
+        if (n < nb_jumps && j->at == at && j->cond < 2
+            && read16le(code + at - 2) == (0x2800 | zeros[i].reg << 8))
+            j->at -= 2, j->old += 2, j->zero = 1 + zeros[i].reg;
+    }
     gone = tcc_mallocz((nb_jumps + 1) * sizeof *gone);
     for (i = 0; i < nb_jumps; i++) {
         j = &jumps[i];
@@ -1122,6 +1141,8 @@ static void short_jumps(void)
             j->size = !j->frame ? 0 : j->frame < 0x10000 ? 2 : 4;
         if (i && j->at < j[-1].at + j[-1].old)
             tcc_error("compiler error! two jumps in one place");
+        if (j->k && j->to < jumps[j->k - 1].at + jumps[j->k - 1].old)
+            tcc_error("compiler error! a jump into another");
     }
     do {
         again = 0;
@@ -1134,7 +1155,14 @@ static void short_jumps(void)
             from = j->at - gone[i], to = j->to - gone[j->k];
             off = to - (from + 4);
             size = j->cond == 14 ? 2048 : 256;
-            size = to == from && j->to > j->at ? 0 : off >= -size && off < size ? 2 : 4;
+            if (j->zero) {
+                int n = to - from - j->size; /* bytes between it and the target */
+                if (j->to <= j->at)
+                    size = to - (from + 6) >= -256 ? 4 : 6;
+                else
+                    size = !n ? 0 : n <= 128 ? 2 : n <= 256 ? 4 : 6;
+            } else
+                size = to == from && j->to > j->at ? 0 : off >= -size && off < size ? 2 : 4;
             if (size > j->size)
                 j->size = size, again = 1;
         }
@@ -1149,18 +1177,28 @@ static void short_jumps(void)
         if (i == nb_jumps)
             break;
         j = &jumps[i];
+        size = j->size;
+        from += j->old;
+        if (j->zero && size > 2) {
+            write16le(code + to, 0x2800 | (j->zero - 1) << 8); /* cmp rn, #0 */
+            to += 2, size -= 2;
+        }
         off = j->to - gone[j->k] - (to + 4);
         if (j->cond == IS_FRAME)
             x = j->frame;
-        else if (j->size == 2)
+        else if (j->zero && j->size == 2)
+            x = t2_cbz(j->cond, j->zero - 1, off);
+        else if (size == 2)
             x = j->cond == 14 ? 0xe000 | (off >> 1 & 0x7ff) : 0xd000 | j->cond << 8 | (off >> 1 & 0xff);
         else
             x = j->cond == 14 ? t2_b(0, off) : t2_bcc(j->cond, off);
-        if (j->size == 2)
+        if (size && x == T2_NO)
+            no_encoding();
+        if (size == 2)
             write16le(code + to, x);
-        else if (j->size == 4)
+        else if (size == 4)
             put_t2(to, x);
-        from += j->old, to += j->size;
+        to += size;
     }
 
     /* all that knows a place in the code */
@@ -1234,13 +1272,19 @@ ST_FUNC void gen_fill_nops(int bytes)
 
 static int gjmp_link(int cond, int t)
 {
-    int r = ind;
+    int r = ind, zero = cond < 2 && ind == zero_end;
     if (nocode_wanted)
         return t;
     if (t & ~0x1ffffffe)
         tcc_error("compiler error! jump list");
     if (cond < 14)
         flags_use();
+    if (zero) {
+        if (nb_zeros == zeros_room)
+            zeros = tcc_realloc(zeros, (zeros_room = zeros_room * 2 + 64) * sizeof *zeros);
+        zeros[nb_zeros].at = r, zeros[nb_zeros++].reg = zero_reg;
+        zero_last = 1;
+    }
     o32('t', (uint32_t)cond << 28 | t >> 1);
     return r;
 }
@@ -1433,6 +1477,8 @@ void gen_opi(int op)
             else
                 b = intr(vtop[-1].r = get_reg_ex(RC_INT, regmask(vtop[-1].r)));
             ot(op_const(o, s, b, a, c));
+            if (b == T2_PC && !c && a < 8 && !nocode_wanted)
+                zero_end = ind, zero_reg = a;
             goto done;
         }
     }

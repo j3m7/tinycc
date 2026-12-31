@@ -19,3 +19,6 @@ vmov (r[0-9]+|lr|sp), \1, d[0-9]+
 vmov (sp, (r[0-9]+|lr)|(r[0-9]+|lr), sp), d[0-9]+
 vmov d[0-9]+, (sp, (r[0-9]+|lr|sp)|(r[0-9]+|lr), sp)
 vmov (s[0-9]+, sp|sp, s[0-9]+)
+
+# cbz and cbnz can't reach the next instruction: there the assembler makes a nop.
+cbn?z r[0-7], \.\+2
