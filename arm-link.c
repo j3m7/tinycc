@@ -32,6 +32,8 @@ ST_FUNC int code_reloc (int reloc_type)
 	case R_ARM_MOVW_ABS_NC:
 	case R_ARM_THM_MOVT_ABS:
 	case R_ARM_THM_MOVW_ABS_NC:
+	case R_ARM_THM_MOVT_PREL:
+	case R_ARM_THM_MOVW_PREL_NC:
 	case R_ARM_ABS32:
 	case R_ARM_REL32:
 	case R_ARM_GOTPC:
@@ -53,6 +55,7 @@ ST_FUNC int code_reloc (int reloc_type)
 	case R_ARM_PLT32:
 	case R_ARM_THM_PC22:
 	case R_ARM_THM_JUMP24:
+	case R_ARM_THM_JUMP19:
 	case R_ARM_PREL31:
 	case R_ARM_V4BX:
 	case R_ARM_JUMP_SLOT:
@@ -80,10 +83,13 @@ ST_FUNC int gotplt_entry_type (int reloc_type)
 	case R_ARM_PLT32:
 	case R_ARM_THM_PC22:
 	case R_ARM_THM_JUMP24:
+	case R_ARM_THM_JUMP19:
 	case R_ARM_MOVT_ABS:
 	case R_ARM_MOVW_ABS_NC:
 	case R_ARM_THM_MOVT_ABS:
 	case R_ARM_THM_MOVW_ABS_NC:
+	case R_ARM_THM_MOVT_PREL:
+	case R_ARM_THM_MOVW_PREL_NC:
 	case R_ARM_PREL31:
 	case R_ARM_ABS32:
 	case R_ARM_REL32:
@@ -179,6 +185,19 @@ ST_FUNC void relocate_plt(TCCState *s1)
 #endif
 #endif
 
+/* the 16 bits in a Thumb movw or movt */
+static int thm_mov_imm(unsigned char *ptr)
+{
+    int hi = read16le(ptr), lo = read16le(ptr + 2);
+    return (hi & 0xf) << 12 | (hi >> 10 & 1) << 11 | (lo >> 12 & 7) << 8 | (lo & 0xff);
+}
+
+static void thm_set_mov_imm(unsigned char *ptr, unsigned x)
+{
+    write16le(ptr, (read16le(ptr) & 0xfbf0) | (x >> 12 & 0xf) | (x >> 11 & 1) << 10);
+    write16le(ptr + 2, (read16le(ptr + 2) & 0x8f00) | (x >> 8 & 7) << 12 | (x & 0xff));
+}
+
 ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr, addr_t addr, addr_t val)
 {
     ElfW(Sym) *sym;
@@ -238,8 +257,12 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
 
                 /* weak reference */
                 if (sym->st_shndx == SHN_UNDEF &&
-                    ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
+                    ELFW(ST_BIND)(sym->st_info) == STB_WEAK) {
+                    /* as the ABI wants it: go on at the next instruction */
+                    write16le(ptr, 0xf3af); /* nop.w */
+                    write16le(ptr+2, 0x8000);
                     return;
+                }
 
                 /* Get initial offset */
                 hi = read16le(ptr);
@@ -258,8 +281,11 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
 
                 /* Relocation infos */
                 to_thumb = val & 1;
+#ifdef TCC_TARGET_THUMB
+                to_thumb = 1; /* there is nothing else */
+#endif
                 plt = s1->plt;
-                to_plt = (val >= plt->sh_addr) &&
+                to_plt = plt && (val >= plt->sh_addr) &&
                          (val < plt->sh_addr + plt->data_offset);
                 is_call = (type == R_ARM_THM_PC22);
 
@@ -352,19 +378,31 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
             return;
         case R_ARM_THM_MOVT_ABS:
         case R_ARM_THM_MOVW_ABS_NC:
+        case R_ARM_THM_MOVT_PREL:
+        case R_ARM_THM_MOVW_PREL_NC:
+            val += (int16_t)thm_mov_imm(ptr);
+            if (type == R_ARM_THM_MOVT_PREL || type == R_ARM_THM_MOVW_PREL_NC) {
+                if (sym->st_shndx == SHN_UNDEF)
+                    tcc_error_noabort("the address of weak '%s' is taken as if it were defined",
+                        (char *)symtab_section->link->data + sym->st_name);
+                val -= addr;
+            }
+            if (type == R_ARM_THM_MOVT_ABS || type == R_ARM_THM_MOVT_PREL)
+                val >>= 16;
+            thm_set_mov_imm(ptr, val);
+            return;
+        case R_ARM_THM_JUMP19:
             {
-                int x, i, imm4, imm3, imm8;
-                if (type == R_ARM_THM_MOVT_ABS)
-                    val >>= 16;
-                imm8 = val & 0xff;
-                imm3 = (val >> 8) & 0x7;
-                i = (val >> 11) & 1;
-                imm4 = (val >> 12) & 0xf;
-                x = (imm3 << 28) | (imm8 << 16) | (i << 10) | imm4;
-                if (type == R_ARM_THM_MOVT_ABS)
-                    write32le(ptr, read32le(ptr) | x);
-                else
-                    add32le(ptr, x);
+                int hi = read16le(ptr), lo = read16le(ptr + 2), x;
+                x = (hi >> 10 & 1) << 20 | (lo >> 11 & 1) << 19 | (lo >> 13 & 1) << 18
+                    | (hi & 0x3f) << 12 | (lo & 0x7ff) << 1;
+                x = (x ^ 0x100000) - 0x100000;
+                x += (val & ~1) - addr;
+                if (x < -0x100000 || x > 0xffffe)
+                    tcc_error_noabort("can't relocate value at %x,%d", addr, type);
+                write16le(ptr, (hi & 0xfbc0) | (x >> 20 & 1) << 10 | (x >> 12 & 0x3f));
+                write16le(ptr + 2, (lo & 0xd000) | (x >> 18 & 1) << 13 | (x >> 19 & 1) << 11
+                                   | (x >> 1 & 0x7ff));
             }
             return;
         case R_ARM_PREL31:

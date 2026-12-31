@@ -5979,7 +5979,7 @@ ST_FUNC void unary(void)
             }
             if (tok1 == TOK_builtin_return_address) {
                 // assume return address is just above frame pointer on stack
-#ifdef TCC_TARGET_ARM
+#if defined TCC_TARGET_ARM && !defined TCC_TARGET_THUMB
                 vpushi(2*PTR_SIZE);
                 gen_op('+');
 #elif defined TCC_TARGET_RISCV64
@@ -8739,7 +8739,7 @@ static void gen_function(Sym *sym)
     func_old = sym->type.ref->f.func_type == FUNC_OLD;
 
     /* NOTE: we patch the symbol size later */
-    put_extern_sym(sym, cur_text_section, ind, 0);
+    put_extern_sym(sym, cur_text_section, ind | THUMB_BIT, 0);
 
     if (sym->type.ref->f.func_ctor)
         add_array (tcc_state, ".init_array", sym->c);

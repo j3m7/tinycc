@@ -1,0 +1,1280 @@
+/*
+ *  Thumb-2 code generator for TCC: ARMv8-M main line (Cortex-M33)
+ *
+ *  Copyright (c) 2003 Daniel Glöckner
+ *  Copyright (c) 2012 Thomas Preud'homme
+ *  Copyright (c) 2026 Julio Martinez
+ *
+ *  Made from arm-gen.c, which is based on i386-gen.c by Fabrice Bellard
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+/* What differs from arm-gen.c:
+
+   - Every instruction comes from an encoder in thumb-enc.c and goes out by
+     ot(), which stops when there is none for the operands.
+   - Nearly all of them have 32 bits, so that a place left free for a jump or
+     for the size of the frame always fits. 16 bits have only those that exist
+     in no other form: it, bx, blx, add rd, pc and mov pc, rm.
+   - sym_addr() alone makes the address of a symbol. It is relative to pc, so
+     the code needs no relocation when a program is loaded.
+   - Calls pass floats in core registers (the "softfp" variant of AAPCS).
+   - The FPU calculates with float only. A double lives in a register d0 to d7
+     and is moved, loaded and stored by the FPU; its arithmetic is done by the
+     run time functions of the ARM EABI.
+   - fp is r11, lr is for addresses, r9 is never used. */
+
+#ifdef TARGET_DEFS_ONLY
+
+/* number of available registers */
+#define NB_REGS            13
+
+/* a register can belong to several classes. The classes must be
+   sorted from more general to more precise (see gv2() code which does
+   assumptions on it). */
+#define RC_INT     0x0001 /* generic integer register */
+#define RC_FLOAT   0x0002 /* generic float register */
+#define RC_R0      0x0004
+#define RC_R1      0x0008
+#define RC_R2      0x0010
+#define RC_R3      0x0020
+#define RC_R12     0x0040
+#define RC_F(x)    (0x0080 << (x))
+#define RC_IRET    RC_R0  /* function return: integer register */
+#define RC_IRE2    RC_R1  /* function return: second integer register */
+#define RC_FRET    RC_F(0) /* function return: float register */
+
+/* pretty names for the registers */
+enum {
+    TREG_R0 = 0,
+    TREG_R1,
+    TREG_R2,
+    TREG_R3,
+    TREG_R12,
+    TREG_F0, /* d0, or s0 for a float; the next one is d1, or s2 */
+    TREG_F7 = TREG_F0 + 7,
+    TREG_SP,
+    TREG_LR,
+};
+
+/* return registers for function */
+#define REG_IRET TREG_R0 /* single word int return register */
+#define REG_IRE2 TREG_R1 /* second word return register (for long long) */
+#define REG_FRET TREG_F0 /* float return register */
+
+#define TOK___divdi3 TOK___aeabi_ldivmod
+#define TOK___moddi3 TOK___aeabi_ldivmod
+#define TOK___udivdi3 TOK___aeabi_uldivmod
+#define TOK___umoddi3 TOK___aeabi_uldivmod
+
+/* defined if function parameters must be evaluated in reverse order */
+#define INVERT_FUNC_PARAMS
+
+/* pointer size, in bytes */
+#define PTR_SIZE 4
+
+/* long double size and alignment, in bytes */
+#define LDOUBLE_SIZE  8
+#define LDOUBLE_ALIGN 8
+#define TCC_USING_DOUBLE_FOR_LDOUBLE 1
+
+/* maximum alignment (for aligned attribute support) */
+#define MAX_ALIGN     8
+
+#define CHAR_IS_UNSIGNED
+
+#define ARM_SOFTFP_FLOAT 0
+#define ARM_HARD_FLOAT 1
+
+#define CONFIG_TCC_CPUVER 8
+
+/* set in the address of a function */
+#define THUMB_BIT 1
+
+/******************************************************/
+#else /* ! TARGET_DEFS_ONLY */
+/******************************************************/
+#define USING_GLOBALS
+#include "tcc.h"
+#include "thumb-enc.c"
+
+ST_DATA const char * const target_machine_defs =
+    "__arm__\0"
+    "__arm\0"
+    "arm\0"
+    "__arm_elf__\0"
+    "__arm_elf\0"
+    "arm_elf\0"
+    "__thumb__\0"
+    "__thumb2__\0"
+    "__ARM_ARCH 8\0"
+    "__ARM_ARCH_8M_MAIN__\0"
+    "__ARM_ARCH_PROFILE 77\0"
+    "__ARM_ARCH_ISA_THUMB 2\0"
+    "__ARM_FP 4\0"
+    "__ARM_PCS\0"
+    "__ARM_FEATURE_UNALIGNED\0"
+    "__ARMEL__\0"
+    "__ARM_EABI__\0"
+    ;
+
+ST_DATA const int reg_classes[NB_REGS] = {
+    /* r0 */ RC_INT | RC_R0,
+    /* r1 */ RC_INT | RC_R1,
+    /* r2 */ RC_INT | RC_R2,
+    /* r3 */ RC_INT | RC_R3,
+    /* r12 */ RC_INT | RC_R12,
+    /* d0/s0 */ RC_FLOAT | RC_F(0),
+    /* d1/s2 */ RC_FLOAT | RC_F(1),
+    /* d2/s4 */ RC_FLOAT | RC_F(2),
+    /* d3/s6 */ RC_FLOAT | RC_F(3),
+    /* d4/s8 */ RC_FLOAT | RC_F(4),
+    /* d5/s10 */ RC_FLOAT | RC_F(5),
+    /* d6/s12 */ RC_FLOAT | RC_F(6),
+    /* d7/s14 */ RC_FLOAT | RC_F(7),
+};
+
+#define FP 11
+#define IP 12
+
+static int func_sub_sp_offset; /* where the frame's size is written later */
+static int func_nb_saved;      /* registers with arguments, saved above fp */
+static CType float_type, double_type, func_float_type, func_double_type;
+
+ST_FUNC void arm_init(struct TCCState *s)
+{
+    float_type.t = VT_FLOAT;
+    double_type.t = VT_DOUBLE;
+    func_float_type.t = VT_FUNC;
+    func_float_type.ref = sym_push(SYM_FIELD, &float_type, FUNC_CDECL, FUNC_OLD);
+    func_double_type.t = VT_FUNC;
+    func_double_type.ref = sym_push(SYM_FIELD, &double_type, FUNC_CDECL, FUNC_OLD);
+}
+
+static int regmask(int r)
+{
+    if (r < 0 || r >= NB_REGS)
+        tcc_error("compiler error! register %i is not valid", r);
+    return reg_classes[r] & ~(RC_INT | RC_FLOAT);
+}
+
+static int two2mask(int a, int b)
+{
+    return regmask(a) | regmask(b);
+}
+
+/* the number of a core register */
+static int intr(int r)
+{
+    if (r >= TREG_R0 && r <= TREG_R3)
+        return r - TREG_R0;
+    if (r == TREG_R12)
+        return IP;
+    if (r == TREG_SP)
+        return T2_SP;
+    if (r != TREG_LR)
+        tcc_error("compiler error! register %i is no int register", r);
+    return T2_LR;
+}
+
+/* the number of a register d; a float is in the lower half, s(2n) */
+static int vfpr(int r)
+{
+    if (r < TREG_F0 || r > TREG_F7)
+        tcc_error("compiler error! register %i is no vfp register", r);
+    return r - TREG_F0;
+}
+
+/******************************************************/
+/* output */
+
+static uint8_t *code_room(int size)
+{
+    if (!cur_text_section)
+        tcc_error("compiler error! This happens f.ex. if the compiler\n"
+                  "can't evaluate constant expressions outside of a function.");
+    if (ind + size > cur_text_section->data_allocated)
+        section_realloc(cur_text_section, ind + size);
+    return cur_text_section->data + ind;
+}
+
+static void no_encoding(void)
+{
+    tcc_error("compiler error! no Thumb instruction for these operands");
+}
+
+/* writes a 32 bit instruction at 'pos', which is there already */
+static void put_t2(int pos, uint32_t x)
+{
+    uint8_t *p = cur_text_section->data + pos;
+    if (x < 0x10000)
+        no_encoding();
+    write16le(p, x >> 16);
+    write16le(p + 2, x);
+}
+
+/* the next instruction */
+static void ot(uint32_t x)
+{
+    if (nocode_wanted)
+        return;
+    if (x == T2_NO)
+        no_encoding();
+    if (x < 0x10000) {
+        write16le(code_room(2), x);
+        ind += 2;
+    } else {
+        code_room(4);
+        put_t2(ind, x);
+        ind += 4;
+    }
+}
+
+/* the same, and 0 when there is none */
+static int ot_if(uint32_t x)
+{
+    if (x == T2_NO)
+        return 0;
+    ot(x);
+    return 1;
+}
+
+/* a word of data in the code */
+static void o32(uint32_t x)
+{
+    if (nocode_wanted)
+        return;
+    write32le(code_room(4), x);
+    ind += 4;
+}
+
+/******************************************************/
+/* constants, addresses, memory: here registers have their real numbers */
+
+static void mov(int rd, int rm)
+{
+    if (rd != rm)
+        ot(t2_dp_reg(T2_ORR, 0, rd, T2_PC, rm, T2_LSL, 0));
+}
+
+static void load_const(int rd, uint32_t c)
+{
+    if (ot_if(t2_dp_imm(T2_ORR, 0, rd, T2_PC, c)) || ot_if(t2_dp_imm(T2_ORN, 0, rd, T2_PC, ~c)))
+        return;
+    ot(t2_movw(0, rd, c & 0xffff));
+    if (c >> 16)
+        ot(t2_movw(1, rd, c >> 16));
+}
+
+/* rd = rn + c; doesn't set the flags and changes no other register */
+static void add_const(int rd, int rn, int c)
+{
+    int sub = c < 0, op = sub ? T2_SUB : T2_ADD, k;
+    uint32_t u = sub ? -(uint32_t)c : (uint32_t)c;
+
+    if (!u) {
+        mov(rd, rn);
+        return;
+    }
+    if (ot_if(t2_dp_imm(op, 0, rd, rn, u)) || ot_if(t2_addw(sub, rd, rn, u)))
+        return;
+    if (rd != rn && rd != T2_SP) {
+        load_const(rd, c);
+        ot(t2_dp_reg(T2_ADD, 0, rd, rn, rd, T2_LSL, 0));
+        return;
+    }
+    /* eight bits at a time */
+    for (; u; u &= ~(0xffu << k), rn = rd) {
+        for (k = 0; !(u >> k & 1); k++)
+            ;
+        ot(t2_dp_imm(op, 0, rd, rn, u & 0xffu << k));
+    }
+}
+
+/* rd = the address of 'sym', and c. There is no other place that makes one:
+   whoever wants data to be found by another way changes it here (and, for
+   tables, in the linker). Function, constant and variable are all relative to
+   pc for now. */
+static void sym_addr(int rd, Sym *sym, int c)
+{
+    int far = 0;
+
+    if (sym->type.t & VT_TLS)
+        tcc_error("thread-local storage is not supported");
+    if (sym->a.weak) {
+        /* It may stay undefined, and must then be 0 wherever the program is
+           loaded: from a word that the linker writes. */
+        if (ind & 2)
+            ot(T2_NOP);
+        ot(t2_ldr_pc(rd, 4));
+        ot(t2_b(0, 4));
+        greloc(cur_text_section, sym, ind, R_ARM_GOT_PREL);
+        o32(-8);
+        ot(t2_add_pc(rd));
+        ot(t2_mem_imm(T2_LDR, rd, rd, 0));
+        add_const(rd, rd, c);
+        return;
+    }
+    /* the addend in an instruction has 16 bits, with a sign */
+    if (c - 12 < -0x8000 || c > 0x7fff)
+        far = c, c = 0;
+    greloc(cur_text_section, sym, ind, R_ARM_THM_MOVW_PREL_NC);
+    ot(t2_movw(0, rd, (c - 12) & 0xffff));
+    greloc(cur_text_section, sym, ind, R_ARM_THM_MOVT_PREL);
+    ot(t2_movw(1, rd, (c - 8) & 0xffff));
+    ot(t2_add_pc(rd));
+    add_const(rd, rd, far);
+}
+
+/* a load or store of rt at rn + off; takes lr when 'off' is too far */
+static void mem(int op, int rt, int rn, int off)
+{
+    if (ot_if(t2_mem_imm(op, rt, rn, off)))
+        return;
+    add_const(T2_LR, rn, off);
+    ot(t2_mem_imm(op, rt, T2_LR, 0));
+}
+
+static void vmem(int load, int dbl, int d, int rn, int off)
+{
+    int r = dbl ? d : d * 2;
+    if (ot_if(t2_vmem(load, dbl, r, rn, off)))
+        return;
+    add_const(T2_LR, rn, off);
+    ot(t2_vmem(load, dbl, r, T2_LR, 0));
+}
+
+static void vmov(int dbl, int d, int m)
+{
+    if (d == m)
+        return;
+    ot(t2_vun(T2_VMOV, d * 2, m * 2));
+    if (dbl)
+        ot(t2_vun(T2_VMOV, d * 2 + 1, m * 2 + 1));
+}
+
+static int is_dbl(int t)
+{
+    return (t & VT_BTYPE) != VT_FLOAT;
+}
+
+/******************************************************/
+
+static int mapcc(int cc)
+{
+    switch (cc) {
+    case TOK_EQ:     return 0;  /* eq */
+    case TOK_NE:     return 1;  /* ne */
+    case TOK_UGE:    return 2;  /* cs */
+    case TOK_ULT:    return 3;  /* cc */
+    case TOK_Nset:   return 4;  /* mi */
+    case TOK_Nclear: return 5;  /* pl */
+    case TOK_UGT:    return 8;  /* hi */
+    case TOK_ULE:    return 9;  /* ls */
+    case TOK_GE:     return 10; /* ge */
+    case TOK_LT:     return 11; /* lt */
+    case TOK_GT:     return 12; /* gt */
+    case TOK_LE:     return 13; /* le */
+    }
+    tcc_error("unexpected condition code");
+    return 0;
+}
+
+/* Where an lvalue is: the base register, and an offset to it in *off. It may
+   take lr. */
+static int lval_base(SValue *sv, int *off)
+{
+    int v = sv->r & VT_VALMASK, c = sv->c.i;
+
+    *off = 0;
+    if (v == VT_LOCAL) {
+        *off = c;
+        return FP;
+    }
+    if (v == VT_LLOCAL) {
+        mem(T2_LDR, T2_LR, FP, c);
+        return T2_LR;
+    }
+    if (v == VT_CONST) {
+        if (sv->r & VT_SYM)
+            sym_addr(T2_LR, sv->sym, c);
+        else
+            load_const(T2_LR, c);
+        return T2_LR;
+    }
+    if (v > VT_CONST)
+        tcc_error("compiler error! no address in %#x", sv->r);
+    return intr(v);
+}
+
+/* the load or store for a type; '|4' makes a load of the store */
+static int mem_op(int t, int load)
+{
+    switch (t & VT_BTYPE) {
+    case VT_BOOL:
+        return load ? T2_LDRB : T2_STRB;
+    case VT_BYTE:
+        return !load ? T2_STRB : t & VT_UNSIGNED ? T2_LDRB : T2_LDRSB;
+    case VT_SHORT:
+        return !load ? T2_STRH : t & VT_UNSIGNED ? T2_LDRH : T2_LDRSH;
+    }
+    return load ? T2_LDR : T2_STR;
+}
+
+/* load 'r' from value 'sv' */
+void load(int r, SValue *sv)
+{
+    int v = sv->r & VT_VALMASK, ft = sv->type.t, base, off;
+
+    if (sv->r & VT_LVAL) {
+        base = lval_base(sv, &off);
+        if (is_float(ft))
+            vmem(1, is_dbl(ft), vfpr(r), base, off);
+        else
+            mem(mem_op(ft, 1), intr(r), base, off);
+    } else if (v == VT_CONST) {
+        if (sv->r & VT_SYM)
+            sym_addr(intr(r), sv->sym, sv->c.i);
+        else
+            load_const(intr(r), sv->c.i);
+    } else if (v == VT_LOCAL) {
+        add_const(intr(r), FP, sv->c.i);
+    } else if (v == VT_CMP) {
+        ot(t2_it(mapcc(sv->c.i), 1, 0)); /* ite */
+        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, 1));
+        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, 0));
+    } else if (v == VT_JMP || v == VT_JMPI) {
+        int t = v & 1;
+        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, t));
+        ot(t2_b(0, 4)); /* over the next instruction */
+        gsym(sv->c.i);
+        ot(t2_dp_imm(T2_ORR, 0, intr(r), T2_PC, t ^ 1));
+    } else if (v < VT_CONST) {
+        if (is_float(ft))
+            vmov(is_dbl(ft), vfpr(r), vfpr(v));
+        else
+            mov(intr(r), intr(v));
+    } else
+        tcc_error("load unimplemented!");
+}
+
+/* store register 'r' in lvalue 'v' */
+void store(int r, SValue *sv)
+{
+    int ft = sv->type.t, base, off;
+
+    if (!(sv->r & VT_LVAL) && sv->r != VT_LOCAL)
+        tcc_error("store unimplemented");
+    base = lval_base(sv, &off);
+    if (is_float(ft))
+        vmem(0, is_dbl(ft), vfpr(r), base, off);
+    else
+        mem(mem_op(ft, 0), intr(r), base, off);
+}
+
+static void gadd_sp(int val)
+{
+    add_const(T2_SP, T2_SP, val);
+}
+
+/* Calls the function 'sym'. 'outside' tells that it isn't in this file, as
+   far as the compiler has seen: a program made of several loaded parts would
+   have to go another way there. */
+static void call_sym(Sym *sym, int outside)
+{
+    (void)outside;
+    greloc(cur_text_section, sym, ind, R_ARM_THM_PC22);
+    ot(t2_b(1, -4)); /* bl */
+}
+
+/* Calls the function that a pointer in register r points to. What such a
+   pointer holds is decided here and, for its making, in sym_addr(). */
+static void call_ptr(int r)
+{
+    ot(t2_bx(1, r));
+}
+
+/* the function on top of the value stack */
+static void gcall(void)
+{
+    int r = T2_LR;
+
+    if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST) {
+        if ((vtop->r & VT_SYM) && !vtop->c.i) {
+            ElfSym *esym = elfsym(vtop->sym);
+            call_sym(vtop->sym, !esym || esym->st_shndx == SHN_UNDEF);
+            return;
+        }
+        if (vtop->r & VT_SYM)
+            sym_addr(r, vtop->sym, vtop->c.i);
+        else
+            load_const(r, vtop->c.i);
+    } else
+        r = intr(gv(RC_INT));
+    call_ptr(r);
+}
+
+/******************************************************/
+/* calls, by the "Procedure Call Standard for the Arm Architecture", in the
+   variant for core registers */
+
+/* Return the number of registers needed to return the struct, or 0 if
+   returning via struct pointer. */
+ST_FUNC int gfunc_sret(CType *vt, int variadic, CType *ret, int *ret_align, int *regsize)
+{
+    int size, align;
+    size = type_size(vt, &align);
+    if (size > 0 && size <= 4) {
+        *ret_align = 4;
+        *regsize = 4;
+        ret->ref = NULL;
+        ret->t = VT_INT;
+        return 1;
+    }
+    return 0;
+}
+
+/* Size and alignment of an argument in words: a copy on the stack is aligned
+   to 4 or 8, whatever its type asks for. */
+static int arg_words(CType *type, int *align)
+{
+    int size = type_size(type, align);
+    *align = *align > 4 ? 2 : 1;
+    return (size + 3) >> 2;
+}
+
+/* Parameters are copied class after class in this order, because a copy to
+   the stack may use any core register:
+   - STACK_CLASS: on the stack;
+   - STRUCT_CLASS: a structure in core registers, which may go on on the
+     stack. It is copied to the stack, the registers are then loaded together;
+   - CORE_CLASS: anything else in core registers. */
+enum reg_class {
+    STACK_CLASS = 0,
+    STRUCT_CLASS,
+    CORE_CLASS,
+    NB_CLASSES
+};
+
+struct param_plan {
+    int start; /* first register, or word on the stack */
+    int end;   /* last register, or next free word */
+    int pad;   /* words left free on the stack before it */
+    SValue *sval; /* pointer to SValue on the value stack */
+    struct param_plan *prev; /*  previous element in this class */
+};
+
+struct plan {
+    struct param_plan *pplans; /* array of all the param plans */
+    struct param_plan *clsplans[NB_CLASSES]; /* per class lists of param plans */
+    int nb_plans;
+};
+
+static struct param_plan *add_param_plan(struct plan *plan, int cls, int start, int end, SValue *v)
+{
+    struct param_plan *p = &plan->pplans[plan->nb_plans++];
+    p->prev = plan->clsplans[cls];
+    plan->clsplans[cls] = p;
+    p->start = start, p->end = end, p->pad = 0, p->sval = v;
+    return p;
+}
+
+/* Assign parameters to registers and stack. 'todo' gets the registers that
+   structures go to. Returns the words needed on the stack. */
+static int assign_regs(int nb_args, struct plan *plan, int *todo)
+{
+    int i, j, size, align, start;
+    int ncrn = 0; /* next core register number */
+    int nsaa = 0; /* next stacked argument address, in words */
+
+    *todo = 0;
+    for (i = nb_args; i--; ) {
+        CType type = vtop[-i].type;
+        type.t &= ~VT_ARRAY;
+        size = arg_words(&type, &align);
+        ncrn = (ncrn + align - 1) & -align;
+        if ((type.t & VT_BTYPE) == VT_STRUCT) {
+            if (ncrn < 4 && (ncrn + size <= 4 || !nsaa)) {
+                for (j = ncrn; j < 4 && j < ncrn + size; j++)
+                    *todo |= 1 << j;
+                add_param_plan(plan, STRUCT_CLASS, ncrn, j - 1, &vtop[-i]);
+                ncrn += size;
+                if (ncrn > 4)
+                    nsaa = ncrn - 4;
+                continue;
+            }
+        } else if (ncrn + size <= 4) {
+            add_param_plan(plan, CORE_CLASS, ncrn, ncrn + size - 1, &vtop[-i]);
+            ncrn += size;
+            continue;
+        }
+        ncrn = 4;
+        start = (nsaa + align - 1) & -align;
+        add_param_plan(plan, STACK_CLASS, start, start + size, &vtop[-i])->pad = start - nsaa;
+        nsaa = start + size;
+    }
+    return nsaa;
+}
+
+/* vtop, a float or double, to core registers from 'start' on; it is then an
+   int or a long long for whoever has to save it */
+static void float_to_core(struct param_plan *pplan)
+{
+    int dbl = is_dbl(vtop->type.t), d = vfpr(gv(RC_FLOAT));
+    int r = get_reg(regmask(pplan->start)), r2 = VT_CONST;
+
+    if (dbl) {
+        r2 = get_reg(regmask(pplan->end));
+        ot(t2_vmov_core2(1, d, intr(r), intr(r2)));
+    } else
+        ot(t2_vmov_core(1, d * 2, intr(r)));
+    pplan->sval->type.t = dbl ? VT_LLONG : VT_INT;
+    pplan->sval->r = r;
+    pplan->sval->r2 = r2;
+}
+
+/* Copy parameters to their final destination. Returns the number of SValue
+   added by this function on the value stack */
+static int copy_params(struct plan *plan, int todo)
+{
+    int size, align, r, i, nb_extra_sval = 0, pass;
+    struct param_plan *pplan;
+
+    /* The second pass is for registers that were saved on the stack by
+       accident. */
+    for (pass = 0; pass < 2; pass++)
+    for (i = 0; i < NB_CLASSES; i++)
+    for (pplan = plan->clsplans[i]; pplan; pplan = pplan->prev) {
+        if (pass && (i != CORE_CLASS || pplan->sval->r < VT_CONST))
+            continue;
+        vpushv(pplan->sval);
+        pplan->sval->r = pplan->sval->r2 = VT_CONST; /* disable entry */
+        if (i == CORE_CLASS) {
+            if (is_float(vtop->type.t))
+                float_to_core(pplan);
+            else {
+                if ((vtop->type.t & VT_BTYPE) == VT_LLONG) {
+                    lexpand();
+                    gv(regmask(pplan->end));
+                    pplan->sval->r2 = vtop->r;
+                    vtop--;
+                }
+                gv(regmask(pplan->start));
+                /* Mark register as used so that gcall uses another one */
+                pplan->sval->r = vtop->r;
+            }
+        } else if ((vtop->type.t & VT_BTYPE) == VT_STRUCT) {
+            size = arg_words(&vtop->type, &align) * 4;
+            gadd_sp(-size);
+            r = get_reg(RC_INT);
+            mov(intr(r), T2_SP);
+            vset(&vtop->type, r | VT_LVAL, 0);
+            vswap();
+            vstore(); /* memmove to sp */
+        } else if (is_float(vtop->type.t)) {
+            int dbl = is_dbl(vtop->type.t), d = vfpr(gv(RC_FLOAT));
+            ot(t2_vpush(0, dbl, dbl ? d : d * 2, 1));
+        } else {
+            if ((vtop->type.t & VT_BTYPE) == VT_LLONG) {
+                lexpand();
+                ot(t2_mem_wb(T2_STR, 1, intr(gv(RC_INT)), T2_SP, -4)); /* push */
+                vtop--;
+            }
+            ot(t2_mem_wb(T2_STR, 1, intr(gv(RC_INT)), T2_SP, -4));
+        }
+        if (i == STACK_CLASS)
+            gadd_sp(-pplan->pad * 4);
+        vtop--;
+    }
+
+    if (todo) {
+        if (todo & (todo - 1))
+            ot(t2_memm(1, 0, 1, T2_SP, todo)); /* pop */
+        else
+            for (r = 0; r < 4; r++)
+                if (todo == 1 << r)
+                    ot(t2_mem_wb(T2_LDR, 0, r, T2_SP, 4));
+        for (pplan = plan->clsplans[STRUCT_CLASS]; pplan; pplan = pplan->prev) {
+            if (pplan->end < pplan->start)
+                continue; /* an empty structure */
+            pplan->sval->r = pplan->start;
+            /* An SValue can only pin 2 registers at best (r and r2) but a
+               structure can occupy more. Thus, we need to push on the value
+               stack some fake parameter for each further register. */
+            for (r = pplan->start + 1; r <= pplan->end; r++) {
+                nb_extra_sval++;
+                vpushi(0);
+                vtop->r = r;
+            }
+        }
+    }
+    return nb_extra_sval;
+}
+
+/* Generate function call. The function address is pushed first, then
+   all the parameters in call order. This functions pops all the
+   parameters and the function address. */
+void gfunc_call(int nb_args)
+{
+    int args_size, todo, t;
+    struct plan plan;
+
+    save_regs(nb_args + 1);
+
+    memset(&plan, 0, sizeof plan);
+    if (nb_args)
+        plan.pplans = tcc_malloc(nb_args * sizeof(*plan.pplans));
+    args_size = assign_regs(nb_args, &plan, &todo) * 4;
+    if (args_size & 7) { /* Stack must be 8 byte aligned at a call */
+        args_size += 4;
+        gadd_sp(-4);
+    }
+    nb_args += copy_params(&plan, todo);
+    tcc_free(plan.pplans);
+
+    /* Move fct SValue on top as required by gcall */
+    vrotb(nb_args + 1);
+    gcall();
+    gadd_sp(args_size); /* pop all parameters passed on the stack */
+    t = vtop->type.ref->type.t;
+    if (is_float(t))
+        ot(is_dbl(t) ? t2_vmov_core2(0, 0, 0, 1) : t2_vmov_core(0, 0, 0));
+    vtop -= nb_args + 1; /* Pop all params and fct address from value stack */
+}
+
+/* The frame, from high to low addresses: arguments on the stack; r0 to r3 as
+   far as there are arguments in them; lr; the caller's fp, where fp points to;
+   local variables. */
+#define ARGS_AT 8
+
+/* generate function prolog of type 't' */
+void gfunc_prolog(Sym *func_sym)
+{
+    Sym *sym, *s;
+    int n, size, align, rs, addr;
+    int struct_ret = 0;
+    int pn, sn; /* the next word in core registers, on the stack */
+    CType ret_type;
+
+    sym = func_sym->type.ref;
+    if ((func_vt.t & VT_BTYPE) == VT_STRUCT
+        && !gfunc_sret(&func_vt, func_var, &ret_type, &align, &rs)) {
+        struct_ret = 1;
+        func_vc = ARGS_AT; /* Offset from fp of the place to store the result */
+    }
+    n = struct_ret;
+    for (s = sym->next; s && n < 4; s = s->next) {
+        size = arg_words(&s->type, &align);
+        n = ((n + align - 1) & -align) + size;
+    }
+    if (func_var || n > 4)
+        n = 4;
+    n = (n + 1) & -2;
+    if (n)
+        ot(t2_memm(0, 1, 1, T2_SP, (1 << n) - 1)); /* push {r0...} */
+    func_nb_saved = n;
+    ot(t2_memm(0, 1, 1, T2_SP, 1 << FP | 1 << T2_LR));
+    mov(FP, T2_SP);
+    func_sub_sp_offset = ind;
+    ot(T2_NOP_W); /* leave space for stack adjustment in epilog */
+
+    pn = struct_ret, sn = 0;
+    while ((sym = sym->next)) {
+        size = arg_words(&sym->type, &align);
+        pn = (pn + align - 1) & -align;
+        if (pn < 4 && (pn + size <= 4
+                       || (!sn && (sym->type.t & VT_BTYPE) == VT_STRUCT))) {
+            addr = pn;
+            pn += size;
+            if (pn > 4)
+                sn = pn - 4;
+        } else {
+            pn = 4;
+            sn = (sn + align - 1) & -align;
+            addr = n + sn;
+            sn += size;
+        }
+        gfunc_set_param(sym, ARGS_AT + addr * 4, 0);
+    }
+    loc = 0;
+}
+
+/* generate function epilog */
+void gfunc_epilog(void)
+{
+    int size, at;
+
+    if (is_float(func_vt.t))
+        ot(is_dbl(func_vt.t) ? t2_vmov_core2(1, 0, 0, 1) : t2_vmov_core(1, 0, 0));
+    mov(T2_SP, FP);
+    if (func_nb_saved) {
+        ot(t2_memm(1, 0, 1, T2_SP, 1 << FP | 1 << T2_LR));
+        gadd_sp(func_nb_saved * 4);
+        ot(t2_bx(0, T2_LR));
+    } else
+        ot(t2_memm(1, 0, 1, T2_SP, 1 << FP | 1 << T2_PC));
+
+    size = (-loc + 7) & -8;
+    if (!size || nocode_wanted)
+        return;
+    at = func_sub_sp_offset;
+    if (t2_const(size) >= 0)
+        put_t2(at, t2_dp_imm(T2_SUB, 0, T2_SP, T2_SP, size));
+    else if (size <= 4095)
+        put_t2(at, t2_addw(1, T2_SP, T2_SP, size));
+    else {
+        /* too large for one instruction: it is done here */
+        put_t2(at, t2_b(0, ind - (at + 4)));
+        load_const(IP, size);
+        ot(t2_dp_reg(T2_SUB, 0, T2_SP, T2_SP, IP, T2_LSL, 0));
+        ot(t2_b(0, at + 4 - (ind + 4)));
+    }
+}
+
+ST_FUNC void gen_fill_nops(int bytes)
+{
+    if (bytes & 1)
+        tcc_error("alignment of code section not multiple of 2");
+    if (bytes & 2)
+        ot(T2_NOP);
+    for (bytes &= ~3; bytes > 0; bytes -= 4)
+        ot(T2_NOP_W);
+}
+
+/******************************************************/
+/* Jumps whose target isn't known yet are in a list: in the place of each is
+   its condition in the upper four bits, 14 for always, and half the address of
+   the next one, 0 at the end. */
+
+#define LINK_NEXT(x) (int)(((x) & 0x0fffffff) << 1)
+
+static int gjmp_link(int cond, int t)
+{
+    int r = ind;
+    if (nocode_wanted)
+        return t;
+    if (t & ~0x1ffffffe)
+        tcc_error("compiler error! jump list");
+    o32((uint32_t)cond << 28 | t >> 1);
+    return r;
+}
+
+/* output a symbol and patch all calls to it */
+void gsym_addr(int t, int a)
+{
+    uint32_t x;
+    int off, cond;
+
+    while (t) {
+        x = read32le(cur_text_section->data + t);
+        cond = x >> 28;
+        off = a - (t + 4);
+        if (!off)
+            x = T2_NOP_W; /* to the next instruction */
+        else
+            x = cond == 14 ? t2_b(0, off) : t2_bcc(cond, off);
+        if (x == T2_NO)
+            tcc_error("function too large: a jump over %d bytes", off);
+        off = LINK_NEXT(read32le(cur_text_section->data + t));
+        put_t2(t, x);
+        t = off;
+    }
+}
+
+/* generate a jump to a label */
+ST_FUNC int gjmp(int t)
+{
+    return gjmp_link(14, t);
+}
+
+/* generate a jump to a fixed address */
+ST_FUNC void gjmp_addr(int a)
+{
+    ot(t2_b(0, a - (ind + 4)));
+}
+
+ST_FUNC int gjmp_cond(int op, int t)
+{
+    return gjmp_link(mapcc(op), t);
+}
+
+ST_FUNC int gjmp_append(int n, int t)
+{
+    uint8_t *p;
+    int at, next;
+
+    if (!n)
+        return t;
+    for (at = n; ; at = next) {
+        p = cur_text_section->data + at;
+        next = LINK_NEXT(read32le(p));
+        if (!next)
+            break;
+    }
+    write32le(p, (read32le(p) & 0xf0000000) | t >> 1);
+    return n;
+}
+
+/******************************************************/
+/* integers */
+
+static int is_const(SValue *sv)
+{
+    return (sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+}
+
+/* rd = rn op c in one instruction, or T2_NO */
+static uint32_t op_const(int op, int s, int rd, int rn, uint32_t c)
+{
+    uint32_t x = t2_dp_imm(op, s, rd, rn, c);
+    if (x != T2_NO)
+        return x;
+    switch (op) {
+    case T2_ADD: /* with c from 0x80000000 up too the carry is the same */
+    case T2_SUB:
+        x = t2_dp_imm(op ^ T2_ADD ^ T2_SUB, s, rd, rn, -c);
+        if (x == T2_NO && !s)
+            x = t2_addw(op == T2_SUB, rd, rn, c);
+        if (x == T2_NO && !s)
+            x = t2_addw(op == T2_ADD, rd, rn, -c);
+        return x;
+    case T2_ADC:
+    case T2_SBC:
+        return t2_dp_imm(op ^ T2_ADC ^ T2_SBC, s, rd, rn, ~c);
+    case T2_AND:
+        return t2_dp_imm(T2_BIC, s, rd, rn, ~c);
+    case T2_ORR:
+        return t2_dp_imm(T2_ORN, s, rd, rn, ~c);
+    case T2_EOR:
+        if (c == 0xffffffff && !s)
+            return t2_dp_reg(T2_ORN, 0, rd, T2_PC, rn, T2_LSL, 0);
+    }
+    return T2_NO;
+}
+
+/* the two operands in registers; *a and *b get their numbers */
+static void two_ints(int *a, int *b)
+{
+    gv2(RC_INT, RC_INT);
+    *a = intr(vtop[-1].r);
+    *b = intr(vtop[0].r);
+}
+
+/* a register for the result, which may be that of an operand */
+static int result_reg(void)
+{
+    return intr(vtop[-1].r = get_reg_ex(RC_INT, two2mask(vtop[-1].r, vtop[0].r)));
+}
+
+/* generate an integer binary operation */
+void gen_opi(int op)
+{
+    int a, b, o = 0, s = 0, shift = -1, c;
+
+    switch (op) {
+    case '+':       o = T2_ADD; break;
+    case '-':       o = T2_SUB; break;
+    case TOK_ADDC1: o = T2_ADD, s = 1; break; /* add with carry generation */
+    case TOK_SUBC1: o = T2_SUB, s = 1; break; /* sub with carry generation */
+    case TOK_ADDC2: o = T2_ADC; break; /* add with carry use */
+    case TOK_SUBC2: o = T2_SBC; break; /* sub with carry use */
+    case '&':       o = T2_AND; break;
+    case '^':       o = T2_EOR; break;
+    case '|':       o = T2_ORR; break;
+    case TOK_SHL:   shift = T2_LSL; break;
+    case TOK_SHR:   shift = T2_LSR; break;
+    case TOK_SAR:   shift = T2_ASR; break;
+    case '*':
+        two_ints(&a, &b);
+        ot(t2_mul(result_reg(), a, b));
+        vtop--;
+        return;
+    case '/':
+    case TOK_PDIV:
+    case TOK_UDIV:
+        two_ints(&a, &b);
+        ot(t2_div(op == TOK_UDIV, result_reg(), a, b));
+        vtop--;
+        return;
+    case '%':
+    case TOK_UMOD:
+        two_ints(&a, &b);
+        ot(t2_div(op == TOK_UMOD, T2_LR, a, b));
+        ot(t2_mla(1, result_reg(), T2_LR, b, a));
+        vtop--;
+        return;
+    case TOK_UMULL:
+        two_ints(&a, &b);
+        vtop[-1].r2 = get_reg(RC_INT);
+        c = intr(vtop[-1].r2);
+        vtop[-1].r = get_reg_ex(RC_INT, regmask(vtop[-1].r));
+        vtop--;
+        ot(t2_mull(1, 0, intr(vtop->r), c, a, b));
+        return;
+    default:
+        if (op < TOK_ULT || op > TOK_GT)
+            tcc_error("gen_opi %i unimplemented!", op);
+        o = T2_SUB, s = 1;
+        break;
+    }
+
+    if (is_const(&vtop[-1]) && o == T2_SUB && op < TOK_ULT) {
+        vswap();
+        o = T2_RSB;
+    }
+    if (is_const(vtop)) {
+        c = vtop->c.i;
+        if (shift >= 0) {
+            c &= 31;
+            vswap();
+            a = intr(gv(RC_INT));
+            vswap();
+            b = intr(vtop[-1].r = get_reg_ex(RC_INT, regmask(vtop[-1].r)));
+            ot(t2_dp_reg(T2_ORR, 0, b, T2_PC, a, c ? shift : T2_LSL, c));
+            vtop--;
+            return;
+        }
+        if (op_const(o, s, 0, 0, c) != T2_NO) {
+            vswap();
+            a = intr(gv(RC_INT));
+            vswap();
+            if (op >= TOK_ULT && op <= TOK_GT)
+                b = T2_PC; /* only the flags */
+            else
+                b = intr(vtop[-1].r = get_reg_ex(RC_INT, regmask(vtop[-1].r)));
+            ot(op_const(o, s, b, a, c));
+            goto done;
+        }
+    }
+    two_ints(&a, &b);
+    if (shift >= 0) {
+        ot(t2_shift_reg(shift, 0, result_reg(), a, b));
+        vtop--;
+        return;
+    }
+    if (op >= TOK_ULT && op <= TOK_GT)
+        c = T2_PC;
+    else
+        c = result_reg();
+    ot(t2_dp_reg(o, s, c, a, b, T2_LSL, 0));
+done:
+    vtop--;
+    if (op >= TOK_ULT && op <= TOK_GT)
+        vset_VT_CMP(op);
+}
+
+/******************************************************/
+/* floating point */
+
+static int is_zero(SValue *sv)
+{
+    if (!is_const(sv))
+        return 0;
+    return is_dbl(sv->type.t) ? sv->c.d == 0.0 : sv->c.f == 0.f;
+}
+
+/* calls a run time function that takes the top 'n' values and returns 't' */
+static void call_helper(int func, int n, int t)
+{
+    CType *type = (t & VT_BTYPE) == VT_FLOAT ? &func_float_type
+                : is_float(t) ? &func_double_type : &func_old_type;
+    vpushsym(type, external_helper_sym(func));
+    vrott(n + 1);
+    gfunc_call(n);
+    vpushi(0);
+    vtop->type.t = t;
+    vtop->r = is_float(t) ? REG_FRET : REG_IRET;
+    if ((t & VT_BTYPE) == VT_LLONG)
+        vtop->r2 = REG_IRE2;
+}
+
+/* generate a floating point operation 'v = t1 op t2' instruction. The
+   two operands are guaranteed to have the same floating point type */
+void gen_opf(int op)
+{
+    int t = vtop->type.t & VT_BTYPE, dbl = is_dbl(t), a, b, d, o;
+
+    if (op == TOK_NEG) {
+        /* only the sign, which for a double is in the upper half */
+        a = vfpr(gv(RC_FLOAT));
+        d = vfpr(vtop->r = get_reg_ex(RC_FLOAT, regmask(vtop->r)));
+        if (dbl && a != d)
+            ot(t2_vun(T2_VMOV, d * 2, a * 2));
+        ot(t2_vun(T2_VNEG, d * 2 + dbl, a * 2 + dbl));
+        return;
+    }
+    if (op >= TOK_ULT && op <= TOK_GT) {
+        if (dbl) {
+            o = op == TOK_LT ? TOK___aeabi_dcmplt : op == TOK_LE ? TOK___aeabi_dcmple
+                : op == TOK_GT ? TOK___aeabi_dcmpgt : op == TOK_GE ? TOK___aeabi_dcmpge
+                : TOK___aeabi_dcmpeq;
+            call_helper(o, 2, VT_INT);
+            ot(t2_dp_imm(T2_SUB, 1, T2_PC, intr(gv(RC_INT)), 0));
+            vset_VT_CMP(op == TOK_NE ? TOK_EQ : TOK_NE);
+            return;
+        }
+        /* vcmpe complains about every NaN, vcmp not about quiet ones */
+        o = op == TOK_EQ || op == TOK_NE ? T2_VCMP : T2_VCMPE;
+        if (is_zero(vtop)) {
+            vtop--;
+            ot(t2_vcmp0(o == T2_VCMPE, vfpr(gv(RC_FLOAT)) * 2));
+        } else {
+            gv2(RC_FLOAT, RC_FLOAT);
+            ot(t2_vun(o, vfpr(vtop[-1].r) * 2, vfpr(vtop[0].r) * 2));
+            vtop--;
+        }
+        ot(T2_VMRS);
+        /* false when one is a NaN, which sets C and V and clears N and Z */
+        if (op == TOK_LT)
+            op = TOK_ULT;
+        else if (op == TOK_LE)
+            op = TOK_ULE;
+        vset_VT_CMP(op);
+        return;
+    }
+    if (op != '+' && op != '-' && op != '*' && op != '/')
+        tcc_error("unknown fp op %x!", op);
+    if (dbl) {
+        o = op == '+' ? TOK___aeabi_dadd : op == '-' ? TOK___aeabi_dsub
+            : op == '*' ? TOK___aeabi_dmul : TOK___aeabi_ddiv;
+        call_helper(o, 2, t);
+        return;
+    }
+    o = op == '+' ? T2_VADD : op == '-' ? T2_VSUB : op == '*' ? T2_VMUL : T2_VDIV;
+    gv2(RC_FLOAT, RC_FLOAT);
+    a = vfpr(vtop[-1].r);
+    b = vfpr(vtop[0].r);
+    d = vfpr(vtop[-1].r = get_reg_ex(RC_FLOAT, two2mask(vtop[-1].r, vtop[0].r)));
+    ot(t2_vop(o, d * 2, a * 2, b * 2));
+    vtop--;
+}
+
+/* convert integers to fp 't' type. Must handle 'int', 'unsigned int'
+   and 'long long' cases. */
+ST_FUNC void gen_cvt_itof(int t)
+{
+    int u = vtop->type.t & VT_UNSIGNED, dbl, r, d;
+
+    t &= VT_BTYPE;
+    dbl = is_dbl(t);
+    if ((vtop->type.t & VT_BTYPE) == VT_LLONG) {
+        call_helper(dbl ? u ? TOK___floatundidf : TOK___floatdidf
+                        : u ? TOK___floatundisf : TOK___floatdisf, 1, t);
+    } else if (dbl) {
+        if ((vtop->type.t & VT_BTYPE) != VT_INT)
+            u = 0; /* a narrow one is in a register as int */
+        call_helper(u ? TOK___aeabi_ui2d : TOK___aeabi_i2d, 1, t);
+    } else {
+        r = intr(gv(RC_INT));
+        d = vfpr(vtop->r = get_reg(RC_FLOAT)) * 2;
+        ot(t2_vmov_core(0, d, r));
+        ot(t2_vun(u ? T2_VCVT_F_U : T2_VCVT_F_S, d, d));
+    }
+}
+
+/* convert fp to int 't' type */
+ST_FUNC void gen_cvt_ftoi(int t)
+{
+    int u = t & VT_UNSIGNED, dbl = is_dbl(vtop->type.t), d;
+
+    t &= VT_BTYPE;
+    if (t == VT_LLONG) {
+        call_helper(dbl ? u ? TOK___fixunsdfdi : TOK___fixdfdi
+                        : u ? TOK___fixunssfdi : TOK___fixsfdi, 1, t | u);
+    } else if (dbl) {
+        call_helper(u ? TOK___aeabi_d2uiz : TOK___aeabi_d2iz, 1, VT_INT | u);
+    } else {
+        d = vfpr(gv(RC_FLOAT)) * 2;
+        /* the register's value is gone after this */
+        vtop->r = get_reg_ex(RC_FLOAT, regmask(vtop->r));
+        ot(t2_vun(u ? T2_VCVT_U_F : T2_VCVT_S_F, vfpr(vtop->r) * 2, d));
+        d = vfpr(vtop->r) * 2;
+        vtop->r = get_reg(RC_INT);
+        ot(t2_vmov_core(1, d, intr(vtop->r)));
+    }
+}
+
+/* convert from one floating point type to another */
+void gen_cvt_ftof(int t)
+{
+    t &= VT_BTYPE;
+    if (is_dbl(vtop->type.t) == is_dbl(t))
+        gv(RC_FLOAT);
+    else
+        call_helper(is_dbl(t) ? TOK___aeabi_f2d : TOK___aeabi_d2f, 1, t);
+}
+
+/******************************************************/
+
+/* increment tcov counter */
+ST_FUNC void gen_increment_tcov(SValue *sv)
+{
+    int r1, r2;
+
+    vpushv(sv);
+    vtop->r = r1 = get_reg(RC_INT);
+    r2 = intr(get_reg(RC_INT));
+    r1 = intr(r1);
+    sym_addr(r1, sv->sym, 0);
+    ot(t2_mem_imm(T2_LDR, r2, r1, 0));
+    ot(t2_dp_imm(T2_ADD, 1, r2, r2, 1));
+    ot(t2_mem_imm(T2_STR, r2, r1, 0));
+    ot(t2_mem_imm(T2_LDR, r2, r1, 4));
+    ot(t2_dp_imm(T2_ADC, 0, r2, r2, 0));
+    ot(t2_mem_imm(T2_STR, r2, r1, 4));
+    vpop();
+}
+
+/* computed goto support */
+void ggoto(void)
+{
+    ot(t2_mov_pc(intr(gv(RC_INT))));
+    vtop--;
+}
+
+/* Save the stack pointer onto the stack and return the location of its address */
+ST_FUNC void gen_vla_sp_save(int addr)
+{
+    mem(T2_STR, T2_SP, FP, addr);
+}
+
+/* Restore the SP from a location on the stack */
+ST_FUNC void gen_vla_sp_restore(int addr)
+{
+    mem(T2_LDR, T2_SP, FP, addr);
+}
+
+/* Subtract from the stack pointer, and push the resulting value onto the stack */
+ST_FUNC void gen_vla_alloc(CType *type, int align)
+{
+    int r = intr(gv(RC_INT)), k;
+
+    if (align < 8)
+        align = 8;
+    if (align & (align - 1))
+        tcc_error("alignment is not a power of 2: %i", align);
+    for (k = 0; 1 << k < align; k++)
+        ;
+    ot(t2_dp_reg(T2_SUB, 0, r, T2_SP, r, T2_LSL, 0));
+    ot(t2_bfi(r, T2_PC, 0, k)); /* the low bits to 0 */
+    mov(T2_SP, r);
+    vpop();
+}
+
+/* end of Thumb-2 code generator */
+/*************************************************************/
+#endif
+/*************************************************************/

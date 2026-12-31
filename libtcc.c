@@ -33,6 +33,9 @@
 #include "i386-gen.c"
 #include "i386-link.c"
 #include "i386-asm.c"
+#elif defined(TCC_TARGET_THUMB)
+#include "thumb-gen.c"
+#include "arm-link.c"
 #elif defined(TCC_TARGET_ARM)
 #include "arm-gen.c"
 #include "arm-link.c"

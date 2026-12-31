@@ -207,7 +207,8 @@
 
 /* pragma */
      DEF(TOK_pack, "pack")
-#if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && \
+#if defined(TCC_TARGET_THUMB) || \
+    !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && \
     !defined(TCC_TARGET_ARM) && !defined(TCC_TARGET_ARM64) && \
     !defined(TCC_TARGET_RISCV64)
      /* already defined for assembler */
@@ -267,6 +268,23 @@
      DEF(TOK___floatundidf, "__aeabi_ul2d")
      DEF(TOK___fixunssfdi, "__aeabi_f2ulz")
      DEF(TOK___fixunsdfdi, "__aeabi_d2ulz")
+#  ifdef TCC_TARGET_THUMB
+     DEF(TOK___aeabi_dadd, "__aeabi_dadd")
+     DEF(TOK___aeabi_dsub, "__aeabi_dsub")
+     DEF(TOK___aeabi_dmul, "__aeabi_dmul")
+     DEF(TOK___aeabi_ddiv, "__aeabi_ddiv")
+     DEF(TOK___aeabi_dcmpeq, "__aeabi_dcmpeq")
+     DEF(TOK___aeabi_dcmplt, "__aeabi_dcmplt")
+     DEF(TOK___aeabi_dcmple, "__aeabi_dcmple")
+     DEF(TOK___aeabi_dcmpgt, "__aeabi_dcmpgt")
+     DEF(TOK___aeabi_dcmpge, "__aeabi_dcmpge")
+     DEF(TOK___aeabi_i2d, "__aeabi_i2d")
+     DEF(TOK___aeabi_ui2d, "__aeabi_ui2d")
+     DEF(TOK___aeabi_d2iz, "__aeabi_d2iz")
+     DEF(TOK___aeabi_d2uiz, "__aeabi_d2uiz")
+     DEF(TOK___aeabi_f2d, "__aeabi_f2d")
+     DEF(TOK___aeabi_d2f, "__aeabi_d2f")
+#  endif
 # else
      DEF(TOK___modsi3, "__modsi3")
      DEF(TOK___umodsi3, "__umodsi3")
@@ -431,7 +449,9 @@
 #include "i386-tok.h"
 #endif
 
-#if defined TCC_TARGET_ARM
+#if defined TCC_TARGET_THUMB
+#include "thumb-tok.h"
+#elif defined TCC_TARGET_ARM
 #include "arm-tok.h"
 #endif
 

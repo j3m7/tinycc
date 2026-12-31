@@ -159,6 +159,10 @@ extern long double strtold (const char *__nptr, char **__endptr);
 /* #define TCC_TARGET_C67    *//* TMS320C67xx code generator */
 /* #define TCC_TARGET_RISCV64 *//* risc-v code generator */
 
+/* #define TCC_TARGET_THUMB  *//* with TCC_TARGET_ARM, TCC_ARM_EABI and
+   TCC_ARM_VFP: ARMv8-M main line, Thumb-2 code only. It has the ELF machine,
+   ABI and relocations of ARM, and its own code generator and assembler. */
+
 /* default target is I386 */
 #if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_ARM) && \
     !defined(TCC_TARGET_ARM64) && !defined(TCC_TARGET_C67) && \
@@ -192,7 +196,8 @@ extern long double strtold (const char *__nptr, char **__endptr);
 #  define TCC_IS_NATIVE
 # elif defined __x86_64__ && defined TCC_TARGET_X86_64
 #  define TCC_IS_NATIVE
-# elif defined __arm__ && defined TCC_TARGET_ARM
+# elif defined __arm__ && defined TCC_TARGET_ARM \
+    && defined __ARM_ARCH_8M_MAIN__ == defined TCC_TARGET_THUMB
 #  define TCC_IS_NATIVE
 # elif defined __aarch64__ && defined TCC_TARGET_ARM64
 #  define TCC_IS_NATIVE
@@ -207,6 +212,10 @@ extern long double strtold (const char *__nptr, char **__endptr);
 # define CONFIG_TCC_BACKTRACE 1 /* enable builtin stack backtraces */
 #endif
 
+#ifdef TCC_TARGET_THUMB
+# undef CONFIG_TCC_BCHECK
+# define CONFIG_TCC_BCHECK 0 /* not made for this target */
+#endif
 #if defined CONFIG_TCC_BCHECK && CONFIG_TCC_BCHECK==0
 #  undef CONFIG_TCC_BCHECK
 #else
@@ -370,6 +379,9 @@ extern long double strtold (const char *__nptr, char **__endptr);
 #elif defined TCC_TARGET_X86_64
 # include "x86_64-gen.c"
 # include "x86_64-link.c"
+#elif defined TCC_TARGET_THUMB
+# include "thumb-gen.c"
+# include "arm-link.c"
 #elif defined TCC_TARGET_ARM
 # include "arm-gen.c"
 # include "arm-link.c"
@@ -391,6 +403,10 @@ extern long double strtold (const char *__nptr, char **__endptr);
 #error unknown target
 #endif
 #undef TARGET_DEFS_ONLY
+
+#ifndef THUMB_BIT
+# define THUMB_BIT 0
+#endif
 
 /* -------------------------------------------- */
 
