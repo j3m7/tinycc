@@ -18,6 +18,14 @@
    with its highest one in bit 62: ten bits more than the format has. The
    lowest of them also stands for all that was lost below ("sticky"). */
 
+#ifdef __thumb__
+/* thumb-dcp.S has the functions of these names, and calls these */
+#define __aeabi_dadd __thumb_dadd
+#define __aeabi_dsub __thumb_dsub
+#define __aeabi_drsub __thumb_drsub
+#define __aeabi_dmul __thumb_dmul
+#endif
+
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
