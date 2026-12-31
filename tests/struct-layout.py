@@ -14,8 +14,11 @@ import os, random, subprocess, sys, tempfile
 # tcc refuses packed fields of 64 bits
 TYPES = {'char': 8, 'signed char': 8, 'unsigned char': 8, 'short': 16, 'unsigned short': 16, 'int': 32,
          'unsigned': 32, 'long': 32, 'long long': 63, 'unsigned long long': 63, '_Bool': 1}
+NAMES = ('typedef long long __attribute__((aligned(4))) ll4;\ntypedef long long __attribute__((aligned(16))) ll16;\n'
+         'typedef int __attribute__((aligned(2))) int2;\ntypedef short __attribute__((aligned(8))) s8;\n'
+         '#define A __attribute__((aligned(16)))\n')
 OTHER = ['char', 'short', 'int', 'long long', 'double', 'float', 'char *', 'struct { char a, b, c; }',
-         'struct { long long a; }', 'struct { short a : 3; }', 'union { char a; short b; }']
+         'struct { long long a; }', 'll4', 'll16', 'int2', 's8', 'struct { short a : 3; }', 'union { char a; short b; }']
 
 
 def structure(rnd, n):
@@ -37,6 +40,8 @@ def structure(rnd, n):
             names.append((f'f{i}', '-1' if t != '_Bool' else '1'))
         else:
             t = rnd.choice(OTHER)
+            if t[-1].isdigit() and 'aligned' in attr:   # a limit of tcc: a member has one alignment
+                attr = ''
             fields.append(f'{t} f{i}{attr}')
             names.append((f'f{i}', '{-1}' if '{' in t else '(char *)-1' if '*' in t else '-1'))
         used = True
@@ -65,7 +70,7 @@ def structure(rnd, n):
 def program(count, seed):
     rnd = random.Random(seed)
     parts = [structure(rnd, n) for n in range(count)]
-    print('#include <stdio.h>\n#include <string.h>\n#define A __attribute__((aligned(8)))\nstatic int bad;')
+    print('#include <stdio.h>\n#include <string.h>\n' + NAMES + 'static int bad;')
     print('#define CHECK(type, init, f) { type x, *p = &x; memset(p, 0, sizeof x); x.f = init.f; \\\n'
           '    if (memcmp(p, &init, sizeof x) || x.f != init.f || p->f != x.f) bad++, printf("%s.%s\\n", #init, #f); \\\n'
           '    memset(p, 255, sizeof x); p->f = 0; if (x.f) bad++, printf("%s.%s: 0\\n", #init, #f); }')
@@ -97,13 +102,16 @@ def main():
     rnd, wrong = random.Random(seed), 0
     gcc = ['arm-none-eabi-gcc', '-w', '-Wno-packed-bitfield-compat', '-O0', '-mcpu=cortex-m33', '-fno-toplevel-reorder', '-funsigned-char',
            '-fno-section-anchors', '-fno-zero-initialized-in-bss', '-fno-common']
+    # OTHER=clang: the same rules by a compiler that shares no code with GCC
+    other = gcc if os.environ.get('OTHER') != 'clang' else ['clang', '--target=armv8m.main-none-eabi', '-w', '-O0',
+             '-mcpu=cortex-m33', '-funsigned-char', '-fno-zero-initialized-in-bss', '-fno-common']
     with tempfile.TemporaryDirectory(dir=os.environ.get('OUT', '.')) as d:
         def same(texts):
             src = os.path.join(d, 't.c')
             with open(src, 'w') as f:
-                f.write('#define A __attribute__((aligned(8)))\n')
+                f.write(NAMES)
                 f.writelines(texts)
-            return data([tcc, '-w'], src, d, 'tcc') == data(gcc, src, d, 'gcc')
+            return data([tcc, '-w'], src, d, 'tcc') == data(other, src, d, 'other')
         for start in range(0, count, 100):
             texts = [structure(rnd, n)[0] for n in range(start, min(start + 100, count))]
             if same(texts):

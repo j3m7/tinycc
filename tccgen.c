@@ -4081,6 +4081,7 @@ redo:
                 n = MAX_ALIGN;
             }
             ad->a.aligned = exact_log2p1(n);
+            ad->a.typalign = 0;
 	    if (n != 1 << (ad->a.aligned - 1))
 	      tcc_error("alignment of %d is larger than implemented", n);
             break;
@@ -4286,6 +4287,9 @@ static void struct_layout(CType *type, AttributeDef *ad)
         size = type_size(&f->type, &align);
         a = f->a.aligned ? 1 << (f->a.aligned - 1) : 0;
         packed = 0;
+        /* a typedef has its own alignment, lower ones too */
+        if (pcc && f->a.typalign)
+            align = a, a = 0;
 
         if (pcc && bit_size == 0) {
             /* in pcc mode, packing does not affect zero-width bitfields */
@@ -4791,6 +4795,8 @@ do_decl:
 
 static void sym_to_attr(AttributeDef *ad, Sym *s)
 {
+    if (s->a.aligned && !ad->a.aligned)
+        ad->a.typalign = 1;
     merge_symattr(&ad->a, &s->a);
     merge_funcattr(&ad->f, &s->f);
 }
@@ -4875,6 +4881,7 @@ static int parse_btype(CType *type, AttributeDef *ad, int ignore_label)
               }
               skip(')');
               ad->a.aligned = exact_log2p1(n);
+              ad->a.typalign = 0;
             }
             continue;
         case TOK_LONG:

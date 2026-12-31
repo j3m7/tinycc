@@ -520,7 +520,8 @@ struct SymAttr {
     dllimport   : 1,
     addrtaken   : 1,
     nodebug     : 1,
-    xxxx        : 2; /* not used */
+    typalign    : 1, /* 'aligned' is from the type's name: a typedef */
+    xxxx        : 1; /* not used */
 };
 
 /* function attributes or temporary attributes for parsing */
