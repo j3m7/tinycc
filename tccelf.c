@@ -3955,7 +3955,8 @@ PUB_FUNC int tcc_object_check(ElfW(Ehdr) *h, ElfW(Shdr) *shdr, unsigned long lon
         return 0;
     if (!shdr) /* so the caller can read them */
         return 1;
-    if (h->e_shstrndx >= n || shdr[h->e_shstrndx].sh_type != SHT_STRTAB)
+    if (shdr->sh_type != SHT_NULL /* the first one is no section */
+        || h->e_shstrndx >= n || shdr[h->e_shstrndx].sh_type != SHT_STRTAB)
         return 0;
     for (i = 1; i < n; i++) {
         ElfW(Shdr) *sh = &shdr[i];

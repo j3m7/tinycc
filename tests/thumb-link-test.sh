@@ -84,4 +84,30 @@ P
 mkdir in; cd in; if "$t" -ar x ../m.a > ../log 2>&1; then echo "WRONG: names outside are accepted"; bad=1; fi
 for m in m2 m3 m4; do if "$t" -ar x ../$m.a > ../log 2>&1; then echo "WRONG: $m.a is accepted"; bad=1; fi; done
 [ "$(ls | tr '\n' ' ')" = "after.o good.o " ] && [ ! -e ../bad ] || { echo "WRONG: extracted $(ls . ..)"; bad=1; }
+cd ..; mkdir objects; cd objects; cp ../start.S .
+# Object files whose tables don't hold together, by themselves and as a member of a library: small, over 4 KB and over 64 KB.
+echo 'int f(void); int main_(void) { return f(); }' > u.c
+for many in 1 2000 20000; do
+    echo "int big[$many] = { 1 }; int f(void) { return big[0]; }" > o.c; "$t" -B"$b" -c o.c -o o.o; rm -f o.a; "$t" -ar rcs o.a o.o
+    yes "a good object" u.c o.o; yes "a good member" u.c o.a
+    python3 - <<'P'
+import struct
+for kind in ("o", "a"):
+    good = open("o." + kind, "rb").read(); at = good.index(b"\x7fELF"); end = len(good) - at
+    shoff, = struct.unpack_from("<I", good, at + 32); count, names = struct.unpack_from("<2H", good, at + 48)
+    if kind == "a": end = int(good[at - 12:at - 2])
+    head = lambda i, k: at + shoff + 40 * i + 4 * k
+    kinds = [struct.unpack_from("<I", good, head(i, 1))[0] for i in range(count)]; symbols = kinds.index(2)
+    first = [(head(0, 1), "I", 3), (head(0, 5), "I", 1 << 20)]          # the first header, which is no section, as strings
+    for name, changes in (("first", first), ("names", first + [(at + 50, "H", 0)]), ("strings", first + [(head(symbols, 6), "I", 0)]),
+                          ("size", [(head(symbols, 5), "I", end - end % 16 + 16)]), ("place", [(head(names, 4), "I", end)]),
+                          ("count", [(at + 48, "H", 0xff00)])):
+        b = bytearray(good)
+        for where, form, value in changes: struct.pack_into("<" + form, b, where, value)
+        open(f"bad-{name}.{kind}", "wb").write(b)
+    if kind == "a":
+        b = bytearray(good); b[at - 12:at - 2] = b"%-10d" % (end - 50); open("bad-short.a", "wb").write(b)
+P
+    for v in bad-*; do no "$many: $v" "invalid object file" u.c $v; done
+done
 cd /; rm -r "$d"; [ $bad = 0 ] && echo right; exit $bad
