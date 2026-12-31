@@ -8545,6 +8545,12 @@ static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r,
         align = 1;
     }
 
+#ifdef MAX_STACK_ALIGN
+    /* C11 6.7.5p3 and 6.2.8p3: what isn't supported is an error */
+    if ((r & VT_VALMASK) == VT_LOCAL && align > MAX_STACK_ALIGN)
+        tcc_error("a variable on the stack can be aligned to %d at most", MAX_STACK_ALIGN);
+#endif
+
     if (!v && NODATA_WANTED)
         size = 0, align = 1;
 

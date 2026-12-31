@@ -22,7 +22,7 @@ static ptrdiff_t vsub(int n) { int a[n][n + 1]; return &a[n - 1] - &a[0] + (&a[2
 /* a type with 16 byte alignment in variable arguments: passed with 8 (AAPCS32 6.5, 7.1.3) */
 typedef struct { long long a, b; } __attribute__((aligned(16))) al16;
 typedef struct { long long a; int b; } al8;
-static long long vs(int n, ...) { va_list ap; long long s = 0; al16 x; al8 y; va_start(ap, n);
+static long long vs(int n, ...) { va_list ap; long long s = 0; static al16 x; al8 y; va_start(ap, n);
     s = va_arg(ap, int); x = va_arg(ap, al16); s = s * 7 + x.a; s = s * 7 + x.b; s = s * 7 + va_arg(ap, int);
     y = va_arg(ap, al8); s = s * 7 + y.a; s = s * 7 + y.b; s = s * 7 + va_arg(ap, long long); s += (int)va_arg(ap, double); va_end(ap); return s; }
 
@@ -52,7 +52,7 @@ int main(void)
     OK("1 byte", a.c[0] == 2 && f1().c[0] == 2); OK("2 bytes", b.c[0] == 3 && b.c[1] == 4);
     OK("3 bytes", c.c[0] == 5 && c.c[1] == 6 && c.c[2] == 7 && f3().c[2] == 7); OK("short and char", h.h == -2 && h.c == 3);
     OK("vla", vla(20) == 1710); OK("sp", !spbad); OK("vla subtraction", vsub(4) == 9);
-    { al16 x = { 11, 12 }; al8 y = { 13, 14 }; long long w = 1; w = w * 7 + 11; w = w * 7 + 12; w = w * 7 + 2; w = w * 7 + 13; w = w * 7 + 14; w = w * 7 + 15; OK("aligned va_arg", vs(1, 1, x, 2, y, 15LL, 3.0) == w + 3); }
+    { static al16 x = { 11, 12 }; al8 y = { 13, 14 }; long long w = 1; w = w * 7 + 11; w = w * 7 + 12; w = w * 7 + 2; w = w * 7 + 13; w = w * 7 + 14; w = w * 7 + 15; OK("aligned va_arg", vs(1, 1, x, 2, y, 15LL, 3.0) == w + 3); }
     s = 0; for (i = 0; i < 50; i++) s = s * 31 + carry(0xffffffffull * i + 3, 0x80000001ull * (i ^ 5), i, i - 7, i * 3, ~i);
     printf("%016llx\n", (unsigned long long)s);
     OK("= and ==", assign(3, 4) == 14 && assign(3, 0) == 10); OK("back", back(9) == 3); i = far(2, &v); printf("%d %d\n", i, v);
