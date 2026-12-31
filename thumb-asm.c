@@ -26,7 +26,11 @@
    needs a case in asm_insn().
 
    The syntax is the "unified" one. Instructions have 32 bits wherever they
-   can, with or without ".w". */
+   can, with or without ".w".
+
+   Known limit: "b" to a numbered label further down ("b 1f") is left to the
+   linker, as a jump to a name that isn't marked as Thumb. GNU ld refuses that;
+   ours takes it. A conditional branch, or "b" upwards, is right for both. */
 
 enum {
     I_CONST,  /* no operand, 'op' is the instruction */

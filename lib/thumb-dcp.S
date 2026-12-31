@@ -19,6 +19,9 @@
    rounding if the result has an exponent (as in the format) of 55 or more:
    then half a unit, also of the next smaller power of two, is 2^-1022 at least.
 
+   A sum or product that goes on in software leaves the coprocessor half way.
+   That does no harm, as each begins with writing X and Y.
+
    Whoever switches between tasks saves the coprocessor's state, also in the
    middle of these. r9 isn't used: it can be the base of the data. */
 
