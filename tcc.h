@@ -256,6 +256,12 @@ extern long double strtold (const char *__nptr, char **__endptr);
 # define CONFIG_TCC_PIC 1
 #endif
 
+/* 1: programs are made as by -mfdpic (for TCC_TARGET_THUMB), unless -mno-fdpic
+   or -static is given */
+#ifndef CONFIG_TCC_FDPIC
+# define CONFIG_TCC_FDPIC 0
+#endif
+
 /* support using libtcc from threads */
 #ifndef CONFIG_TCC_SEMLOCK
 # define CONFIG_TCC_SEMLOCK 1
@@ -766,6 +772,7 @@ struct TCCState {
     unsigned char static_pie; /* static, and can lie anywhere in memory */
     unsigned stack_size, heap_size; /* wishes of a program for SOS, or 0 */
     unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
+    unsigned char fdpic_said; /* by an option, so it isn't the default */
     unsigned small_data; /* the largest variable that lies near r9, in bytes */
     Section *func_descs; /* the pairs that function pointers point to */
     unsigned char rdynamic; /* if true, all symbols are exported */

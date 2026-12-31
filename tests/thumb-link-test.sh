@@ -1,6 +1,6 @@
 #!/bin/sh
 # thumb-link-test.sh <build directory with thumb-tcc>: what the linker accepts and refuses, and the shape of its programs.
-b=$(cd "${1:?}" && pwd); t=$b/thumb-tcc; d=$(mktemp -d); cd "$d" || exit 1; bad=0
+b=$(cd "${1:?}" && pwd); t="$b/thumb-tcc -mno-fdpic"; d=$(mktemp -d); cd "$d" || exit 1; bad=0
 link() { $t -B"$b" -nostdlib "$@" -o p start.S > log 2>&1; }
 yes() { n=$1; shift; link "$@" || { echo "WRONG: $n: $(cat log)"; bad=1; }; }
 no() { n=$1 w=$2; shift 2; if link "$@"; then echo "WRONG: $n is accepted"; bad=1; elif ! grep -q "$w" log; then echo "WRONG: $n: $(cat log)"; bad=1; fi; }
@@ -82,14 +82,14 @@ def ar(name, *members):
 ar("m.a", (b"good.o/", b"x\n"), (b"../bad/", b"z\n"), (b"/tmp/x/", b"z\n"), (b"../", b"z\n"), (b"after.o/", b"y\n"))
 ar("m2.a", (b"//", b"../bad/\n"), (b"/0", b"z\n")); ar("m3.a", (b"//", b"x/\n"), (b"/900", b"z\n")); ar("m4.a", (b"/0", b"z\n"))
 P
-mkdir in; cd in; if "$t" -ar x ../m.a > ../log 2>&1; then echo "WRONG: names outside are accepted"; bad=1; fi
-for m in m2 m3 m4; do if "$t" -ar x ../$m.a > ../log 2>&1; then echo "WRONG: $m.a is accepted"; bad=1; fi; done
+mkdir in; cd in; if $t -ar x ../m.a > ../log 2>&1; then echo "WRONG: names outside are accepted"; bad=1; fi
+for m in m2 m3 m4; do if $t -ar x ../$m.a > ../log 2>&1; then echo "WRONG: $m.a is accepted"; bad=1; fi; done
 [ "$(ls | tr '\n' ' ')" = "after.o good.o " ] && [ ! -e ../bad ] || { echo "WRONG: extracted $(ls . ..)"; bad=1; }
 cd ..; mkdir objects; cd objects; cp ../start.S .
 # Object files whose tables don't hold together, by themselves and as a member of a library: small, over 4 KB and over 64 KB.
 echo 'int f(void); int main_(void) { return f(); }' > u.c
 for many in 1 2000 20000; do
-    echo "int big[$many] = { 1 }; int f(void) { return big[0]; }" > o.c; "$t" -B"$b" -c o.c -o o.o; rm -f o.a; "$t" -ar rcs o.a o.o
+    echo "int big[$many] = { 1 }; int f(void) { return big[0]; }" > o.c; $t -B"$b" -c o.c -o o.o; rm -f o.a; $t -ar rcs o.a o.o
     yes "a good object" u.c o.o; yes "a good member" u.c o.a
     python3 - <<'P'
 import struct

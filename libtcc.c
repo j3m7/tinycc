@@ -895,6 +895,9 @@ LIBTCCAPI TCCState *tcc_new(void)
     s->tcc_ext = 1;
     s->nocommon = 1;
     s->small_data = 1024;
+#ifdef TCC_TARGET_THUMB
+    s->fdpic = CONFIG_TCC_FDPIC;
+#endif
     s->dollars_in_identifiers = 1; /*on by default like in gcc/clang*/
     s->cversion = 199901; /* default unless -std=c11 is supplied */
     s->warn_implicit_function_declaration = 1;
@@ -990,6 +993,10 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         TCCState *s1 = s;
         return tcc_error_noabort("-shared isn't supported for this target");
     }
+    /* a fixed address, or code and data at any distance: when both are asked
+       for, it is an error; one that is only the default gives way */
+    if (s->static_link && !s->fdpic_said)
+        s->fdpic = 0;
     /* our programs, unless they get a fixed address by -static */
     if (output_type == TCC_OUTPUT_EXE && s->static_link && s->fdpic) {
         TCCState *s1 = s;
@@ -2132,8 +2139,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
                 || !strcmp(optarg, "fpu=fpv5-sp-d16") || !strcmp(optarg, "32")
                 || !strncmp(optarg, "arch=armv8-m.main", 17))
                 continue; /* what we make anyway */
-            if (!strcmp(optarg, "fdpic")) {
-                s->fdpic = 1;
+            if (!strcmp(optarg, "fdpic") || !strcmp(optarg, "no-fdpic")) {
+                s->fdpic = optarg[0] == 'f';
+                s->fdpic_said = 1;
                 continue;
             }
             if (!strncmp(optarg, "small-data-limit=", 17)) {

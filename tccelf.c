@@ -4314,8 +4314,9 @@ invalid:
 #ifdef TCC_TARGET_THUMB
     /* one finds its data by r9, the other from where its code is */
     if ((ehdr.e_ident[EI_OSABI] == ELFOSABI_ARM_FDPIC) != s1->fdpic)
-        return tcc_error_noabort(s1->fdpic ? "the object file was made without -mfdpic"
-            : "the object file was made with -mfdpic, which is missing here");
+        return tcc_error_noabort(s1->fdpic
+            ? "the object file was made without -mfdpic: make it again, or link with -mno-fdpic"
+            : "the object file was made with -mfdpic: make it again with -mno-fdpic, or link with -mfdpic");
 #endif
     if (!tcc_object_check(&ehdr, NULL, file_size))
         goto invalid;
