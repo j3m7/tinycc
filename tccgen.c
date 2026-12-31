@@ -5967,6 +5967,35 @@ ST_FUNC void unary(void)
 	vtop--;
 	vpushi(n);
         break;
+    case TOK_builtin_inf:
+    case TOK_builtin_inff:
+    case TOK_builtin_huge_val:
+    case TOK_builtin_huge_valf:
+    case TOK_builtin_nan:
+    case TOK_builtin_nanf:
+        {
+            /* constants, so <math.h> can have INFINITY and NAN by them */
+            union { unsigned i; float f; } u;
+            CValue cv;
+            t = tok;
+            next();
+            skip('(');
+            u.i = 0x7f800000;
+            if (t == TOK_builtin_nan || t == TOK_builtin_nanf) {
+                CString *s = parse_mult_str("string constant");
+                if (s->size > 1)
+                    tcc_error("only an empty string is supported here");
+                u.i = 0x7fc00000;
+            }
+            skip(')');
+            memset(&cv, 0, sizeof cv);
+            if (t == TOK_builtin_inff || t == TOK_builtin_huge_valf || t == TOK_builtin_nanf)
+                type.t = VT_FLOAT, cv.f = u.f;
+            else
+                type.t = VT_DOUBLE, cv.d = u.f;
+            vsetc(&type, VT_CONST, &cv);
+        }
+        break;
     case TOK_builtin_unreachable:
 	parse_builtin_params(0, ""); /* just skip '()' */
         type.t = VT_VOID;

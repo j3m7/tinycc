@@ -174,6 +174,12 @@
      DEF(TOK_builtin_return_address, "__builtin_return_address")
      DEF(TOK_builtin_expect, "__builtin_expect")
      DEF(TOK_builtin_unreachable, "__builtin_unreachable")
+     DEF(TOK_builtin_inf, "__builtin_inf")
+     DEF(TOK_builtin_inff, "__builtin_inff")
+     DEF(TOK_builtin_huge_val, "__builtin_huge_val")
+     DEF(TOK_builtin_huge_valf, "__builtin_huge_valf")
+     DEF(TOK_builtin_nan, "__builtin_nan")
+     DEF(TOK_builtin_nanf, "__builtin_nanf")
      /*DEF(TOK_builtin_va_list, "__builtin_va_list")*/
 #if defined TCC_TARGET_PE && defined TCC_TARGET_X86_64
      DEF(TOK_builtin_va_start, "__builtin_va_start")
