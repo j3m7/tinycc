@@ -76,7 +76,7 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     ElfW(Sym) *sym;
     int i, fsize, i_lib, i_obj;
     char *buf, *shstr, *symtab, *strtab;
-    int symtabsize = 0;//, strtabsize = 0;
+    int symtabsize = 0, strtabsize = 0;
     char *anames = NULL;
     int *afpos = NULL;
     int istrlen, strpos = 0, fpos = 0, funccnt = 0, funcmax, hofs;
@@ -84,7 +84,8 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     char *file, *name;
     int ret = 2;
     const char *ops_conflict = "habdiopN";  // unsupported but destructive if ignored.
-    int extract = 0;
+    int extract = 0, refused = 0;
+    long left;
     int table = 0;
     int verbose = 0;
 
@@ -123,8 +124,10 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
             fprintf(stderr, "tcc: ar: can't open file %s\n", argv[i_lib]);
             goto finish;
         }
-        fread(stmp, 1, 8, fh);
-	if (memcmp(stmp,ARMAG,8))
+        fseek(fh, 0, SEEK_END);
+        left = ftell(fh);
+        fseek(fh, 0, SEEK_SET);
+	if (fread(stmp, 1, 8, fh) != 8 || memcmp(stmp,ARMAG,8))
 	{
 no_ar:
             fprintf(stderr, "tcc: ar: not an ar archive %s\n", argv[i_lib]);
@@ -141,6 +144,8 @@ no_ar:
 	    *e = '\0';
 	    arhdr.ar_size[sizeof arhdr.ar_size-1] = 0;
 	    fsize = atoi(arhdr.ar_size);
+	    if (fsize < 0 || fsize > left - ftell(fh))
+		goto no_ar;
 	    buf = tcc_malloc(fsize + 1);
 	    fread(buf, fsize, 1, fh);
 	    if (strcmp(arhdr.ar_name,"/") && strcmp(arhdr.ar_name,"/SYM64/")) {
@@ -149,7 +154,13 @@ no_ar:
 		/* tv not implemented */
 	        if (table || verbose)
 		    printf("%s%s\n", extract ? "x - " : "", arhdr.ar_name);
-		if (extract) {
+		/* a member lands in this directory only */
+		if (extract && (strpbrk(arhdr.ar_name, "/\\:") || !*arhdr.ar_name
+			|| !strcmp(arhdr.ar_name, ".") || !strcmp(arhdr.ar_name, ".."))) {
+		    fprintf(stderr, "tcc: ar: '%s' is no name for a file here\n",
+			arhdr.ar_name);
+		    refused = 1;
+		} else if (extract) {
 		    if ((fo = fopen(arhdr.ar_name, "wb")) == NULL)
 		    {
 			fprintf(stderr, "tcc: ar: can't create file %s\n",
@@ -166,7 +177,7 @@ no_ar:
                 fgetc(fh);
             tcc_free(buf);
 	}
-	ret = 0;
+	ret = refused ? 1 : 0;
 finish:
 	if (fh)
 		fclose(fh);
@@ -213,10 +224,18 @@ finish:
         fclose(fi);
 
         // elf header
+        buf[fsize] = 0;
         ehdr = (ElfW(Ehdr) *)buf;
-        if (ehdr->e_ident[4] != ELFCLASSW)
+        if (fsize >= sizeof *ehdr && ehdr->e_ident[4] != ELFCLASSW)
         {
             fprintf(stderr, "tcc: ar: Unsupported Elf Class: %s\n", argv[i_obj]);
+            goto the_end;
+        }
+        if (fsize < sizeof *ehdr || memcmp(buf, ELFMAG, 4)
+            || !tcc_object_check(ehdr, NULL, fsize)
+            || !tcc_object_check(ehdr, (ElfW(Shdr) *)(buf + ehdr->e_shoff), fsize))
+        {
+            fprintf(stderr, "tcc: ar: invalid object file: %s\n", argv[i_obj]);
             goto the_end;
         }
 
@@ -238,7 +257,7 @@ finish:
                 if (!strcmp(shstr + shdr->sh_name, ".strtab"))
                 {
                     strtab = (char *)(buf + shdr->sh_offset);
-                    //strtabsize = shdr->sh_size;
+                    strtabsize = shdr->sh_size;
                 }
             }
         }
@@ -250,7 +269,7 @@ finish:
             for (i = 1; i < nsym; i++)
             {
                 sym = (ElfW(Sym) *) (symtab + i * sizeof(ElfW(Sym)));
-                if (sym->st_shndx &&
+                if (sym->st_shndx && sym->st_name < strtabsize &&
                     (sym->st_info == 0x10
                     || sym->st_info == 0x11
                     || sym->st_info == 0x12

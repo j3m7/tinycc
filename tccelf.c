@@ -3618,6 +3618,56 @@ ST_FUNC int tcc_object_type(int fd, ElfW(Ehdr) *h)
 
 /* load an object file and merge it with current files */
 /* XXX: handle correctly stab (debug) info */
+/* Are the tables of an object file inside its 'size' bytes, and the numbers
+   in them inside the tables? What can be anywhere are only the places of the
+   relocations, which are checked when they are read. */
+PUB_FUNC int tcc_object_check(ElfW(Ehdr) *h, ElfW(Shdr) *shdr, unsigned long long size)
+{
+    int i, n = h->e_shnum;
+
+    if (n == 0 || h->e_shentsize != sizeof *shdr || h->e_shoff > size
+        || (unsigned long long)n * sizeof *shdr > size - h->e_shoff)
+        return 0;
+    if (!shdr) /* so the caller can read them */
+        return 1;
+    if (h->e_shstrndx >= n || shdr[h->e_shstrndx].sh_type != SHT_STRTAB)
+        return 0;
+    for (i = 1; i < n; i++) {
+        ElfW(Shdr) *sh = &shdr[i];
+        if (sh->sh_type == SHT_NULL)
+            continue;
+        if (sh->sh_size > 0x7fffffff || sh->sh_link >= n
+            || (sh->sh_addralign & (sh->sh_addralign - 1))
+            || sh->sh_addralign > 0x10000
+            || sh->sh_name >= shdr[h->e_shstrndx].sh_size)
+            return 0;
+        if (sh->sh_type == SHT_NOBITS)
+            continue;
+        if (sh->sh_offset > size || sh->sh_size > size - sh->sh_offset)
+            return 0;
+        if (sh->sh_type == SHT_SYMTAB
+            && (sh->sh_size % sizeof(ElfW(Sym))
+                || shdr[sh->sh_link].sh_type != SHT_STRTAB))
+            return 0;
+        if (sh->sh_type == SHT_RELX
+            && (sh->sh_size % sizeof(ElfW_Rel) || sh->sh_info >= n
+                || shdr[sh->sh_link].sh_type != SHT_SYMTAB
+                || sh->sh_addralign > sizeof(ElfW_Rel)))
+            return 0;
+    }
+    return 1;
+}
+
+/* a table of strings, with an end also when the file has none */
+static char *load_strings(int fd, unsigned long file_offset, unsigned long size)
+{
+    char *data = tcc_malloc(size + 1);
+    lseek(fd, file_offset, SEEK_SET);
+    full_read(fd, data, size);
+    data[size] = 0;
+    return data;
+}
+
 ST_FUNC int tcc_load_object_file(TCCState *s1,
                                 int fd, unsigned long file_offset)
 {
@@ -3633,6 +3683,8 @@ ST_FUNC int tcc_load_object_file(TCCState *s1,
     ElfW(Sym) *sym, *symtab;
     ElfW_Rel *rel;
     Section *s;
+    long long file_size;
+    unsigned long strtab_size = 0;
 
     lseek(fd, file_offset, SEEK_SET);
     if (tcc_object_type(fd, &ehdr) != AFF_BINTYPE_REL)
@@ -3643,14 +3695,21 @@ ST_FUNC int tcc_load_object_file(TCCState *s1,
 invalid:
         return tcc_error_noabort("invalid object file");
     }
+    file_size = lseek(fd, 0, SEEK_END) - (long long)file_offset;
+    if (!tcc_object_check(&ehdr, NULL, file_size))
+        goto invalid;
     /* read sections */
     shdr = load_data(fd, file_offset + ehdr.e_shoff,
                      sizeof(ElfW(Shdr)) * ehdr.e_shnum);
+    if (!tcc_object_check(&ehdr, shdr, file_size)) {
+        tcc_free(shdr);
+        goto invalid;
+    }
     sm_table = tcc_mallocz(sizeof(SectionMergeInfo) * ehdr.e_shnum);
 
     /* load section names */
     sh = &shdr[ehdr.e_shstrndx];
-    strsec = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
+    strsec = load_strings(fd, file_offset + sh->sh_offset, sh->sh_size);
 
     /* load symtab and strtab */
     old_to_new_syms = NULL;
@@ -3674,7 +3733,8 @@ invalid:
 
             /* now load strtab */
             sh = &shdr[sh->sh_link];
-            strtab = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
+            strtab = load_strings(fd, file_offset + sh->sh_offset, sh->sh_size);
+            strtab_size = sh->sh_size;
         }
 	if (sh->sh_flags & SHF_COMPRESSED)
 	    seencompressed = 1;
@@ -3756,7 +3816,8 @@ invalid:
             goto found;
         }
         /* not found: create new section */
-        s = new_section(s1, sh_name, sh->sh_type, sh->sh_flags & ~SHF_GROUP);
+        s = new_section(s1, sh_name, sh->sh_type, sh->sh_flags
+            & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS | SHF_MERGE | SHF_STRINGS));
         /* take as much info as possible from the section. sh_link and
            sh_info will be updated later */
         s->sh_addralign = sh->sh_addralign;
@@ -3814,6 +3875,11 @@ invalid:
         if (sh->sh_link > 0)
             s->link = sm_table[sh->sh_link].s;
         if (sh->sh_type == SHT_RELX) {
+            if (!sm_table[sh->sh_info].s || !sm_table[sh->sh_info].s->sh_num) {
+                tcc_error_noabort("relocations in '%s' for no section",
+                    strsec + sh->sh_name);
+                goto the_end;
+            }
             s->sh_info = sm_table[sh->sh_info].s->sh_num;
             /* update backward link */
             s1->sections[s->sh_info]->reloc = s;
@@ -3828,6 +3894,12 @@ invalid:
 
     sym = symtab + 1;
     for(i = 1; i < nb_syms; i++, sym++) {
+        if (sym->st_name > strtab_size
+            || (sym->st_shndx >= ehdr.e_shnum && sym->st_shndx != SHN_ABS
+                && sym->st_shndx != SHN_COMMON)) {
+            tcc_error_noabort("invalid symbol %d in object file", i);
+            goto the_end;
+        }
         if (sym->st_shndx != SHN_UNDEF &&
             sym->st_shndx < SHN_LORESERVE) {
             sm = &sm_table[sym->st_shndx];
@@ -3871,6 +3943,13 @@ invalid:
         case SHT_RELX:
             /* take relocation offset information */
             offseti = sm_table[sh->sh_info].offset;
+            /* (two sections of relocations with one name for different ones) */
+            if (!sm_table[sh->sh_info].link_once
+                && sm_table[sh->sh_info].s != s1->sections[s->sh_info]) {
+                tcc_error_noabort("relocations in '%s' for two sections",
+                    strsec + sh->sh_name);
+                goto the_end;
+            }
 	    for (rel = (ElfW_Rel *) s->data + (offset / sizeof(*rel));
 		 rel < (ElfW_Rel *) s->data + ((offset + size) / sizeof(*rel));
 		 rel++) {
@@ -3881,6 +3960,16 @@ invalid:
                 sym_index = ELFW(R_SYM)(rel->r_info);
                 /* NOTE: only one symtab assumed */
                 if (sym_index >= nb_syms)
+                    goto invalid_reloc;
+                /* is all that it writes in the section? */
+#ifdef TCC_TARGET_ARM
+#define RELOC_SIZE 4
+#else
+#define RELOC_SIZE 1
+#endif
+                if (type != 0 /* R_..._NONE */
+                    && (shdr[sh->sh_info].sh_size < RELOC_SIZE
+                        || rel->r_offset > shdr[sh->sh_info].sh_size - RELOC_SIZE))
                     goto invalid_reloc;
                 sym_index = old_to_new_syms[sym_index];
                 /* ignore link_once in rel section. */
@@ -3979,7 +4068,13 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
     ElfW(Sym) *sym;
     ArchiveHeader hdr;
 
-    data = tcc_malloc(size);
+    data = NULL;
+    off = lseek(fd, 0, SEEK_CUR);
+    if (size < entrysize || size > lseek(fd, 0, SEEK_END) - (long long)off)
+        goto invalid;
+    lseek(fd, off, SEEK_SET);
+    data = tcc_malloc(size + 1);
+    data[size] = 0; /* ends the last name */
     if (full_read(fd, data, size) != size)
         goto invalid;
     nsyms = get_be(data, entrysize);
@@ -3990,6 +4085,8 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
         bound = 0;
         for (p = ar_names, i = 0; i < nsyms; i++, p += strlen(p)+1) {
             Section *s = symtab_section;
+            if (p >= (char *)data + size)
+                goto invalid;
             sym_index = find_elf_sym(s, p);
             if (!sym_index)
                 continue;
@@ -4008,6 +4105,10 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
                 printf("   -> %s\n", hdr.ar_name);
             if (tcc_load_object_file(s1, fd, off) < 0)
                 goto the_end;
+            /* not again and again a member that hasn't the symbol */
+            sym = &((ElfW(Sym) *)s->data)[sym_index];
+            if (sym->st_shndx == SHN_UNDEF)
+                goto invalid;
             ++bound;
         }
     } while(bound);
@@ -4038,6 +4139,8 @@ ST_FUNC int tcc_load_archive(TCCState *s1, int fd, int alacarte)
             return tcc_error_noabort("invalid archive");
         file_offset += len;
         size = strtol(hdr.ar_size, NULL, 0);
+        if (size < 0)
+            return tcc_error_noabort("invalid archive");
         if (alacarte) {
             /* coff symbol table : we handle it */
             if (!strcmp(hdr.ar_name, "/"))
