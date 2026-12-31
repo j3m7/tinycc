@@ -898,6 +898,7 @@ LIBTCCAPI TCCState *tcc_new(void)
 #ifdef TCC_TARGET_THUMB
     s->fdpic = CONFIG_TCC_FDPIC;
 #endif
+    s->optimize = 1;
     s->dollars_in_identifiers = 1; /*on by default like in gcc/clang*/
     s->cversion = 199901; /* default unless -std=c11 is supplied */
     s->warn_implicit_function_declaration = 1;

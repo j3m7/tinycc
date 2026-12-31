@@ -7524,9 +7524,61 @@ static void gexpr_decl(void)
     }
 }
 
+/* Keep the tokens of the third expression of a 'for'. If something is wrong
+   with it the current token isn't the ')' after it. '*declares' says if it
+   declares a type or enumeration constants. */
+static TokenString *for_third_save(int *declares)
+{
+    TokenString *str = tok_str_alloc();
+    int parens = 0, braces = 0, tag = 0;
+
+    *declares = 0;
+    while (tok != TOK_EOF
+           && (braces || (tok != ';' && tok != '}' && (parens || tok != ')')))) {
+        if (tok == '(')
+            parens++;
+        else if (tok == ')')
+            parens--;
+        else if (tok == '{')
+            braces++, *declares |= tag;
+        else if (tok == '}')
+            braces--;
+        else if (tok == TOK_STRUCT || tok == TOK_UNION || tok == TOK_ENUM)
+            tag = 1;
+        tok_str_add_tok(str);
+        next();
+    }
+    if (tok == ')') /* messages name what they would name without this */
+        tok_str_add_tok(str);
+    tok_str_add(str, TOK_EOF);
+    return str;
+}
+
+/* Compile it. The current token is the same again after it. */
+static void for_third(TokenString *str)
+{
+    if (debug_modes) /* the body's last block, up to the line we are at */
+        tcc_tcov_block_end(tcc_state, 0);
+    unget_tok(0);
+    begin_macro(str, 1);
+    next();
+    if (debug_modes && !nocode_wanted) {
+        tcc_debug_line(tcc_state);
+        tcc_tcov_block_begin(tcc_state);
+    }
+    gexpr();
+    vpop_unused();
+    if (debug_modes)
+        tcc_tcov_block_end(tcc_state, file->line_num + 1);
+    skip(')');
+    end_macro();
+    next();
+}
+
 static void block(int flags)
 {
     int a, b, c, d, e, t;
+    TokenString *third;
     struct scope o;
     Sym *s;
 
@@ -7674,16 +7726,38 @@ again:
             a = gvtst(1, 0);
         }
         skip(';');
+        /* The third expression is compiled behind the body, which saves two
+           jumps in each turn. Not when it declares a type, as the body may
+           use that, and not with -O0. */
+        third = NULL;
         if (tok != ')') {
-            e = gjmp(0);
-            d = gind();
-            gexpr();
-            vpop_unused();
-            gjmp_addr(c);
-            gsym(e);
+            t = 1;
+            if (tcc_state->optimize)
+                third = for_third_save(&t);
+            if (t && (!third || tok == ')')) {
+                e = gjmp(0);
+                d = gind();
+                if (third) {
+                    for_third(third);
+                    third = NULL;
+                } else {
+                    gexpr();
+                    vpop_unused();
+                }
+                gjmp_addr(c);
+                gsym(e);
+            }
         }
         skip(')');
+        s = local_stack;
         lblock(&a, &b);
+        if (third) {
+            gsym(b);
+            b = 0;
+            /* a body without braces can declare types too, for itself only */
+            sym_pop(&local_stack, s, 0);
+            for_third(third);
+        }
         gjmp_addr(d);
         gsym_addr(b, d);
         gsym(a);

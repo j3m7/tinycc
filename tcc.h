@@ -780,7 +780,7 @@ struct TCCState {
     unsigned char znodelete; /* Set DF_1_NODELETE in dynamic section */
     unsigned char noexecstack; /* Force a non-executable PT_GNU_STACK */
     unsigned char filetype; /* file type for compilation (NONE,C,ASM) */
-    unsigned char optimize; /* only to #define __OPTIMIZE__ */
+    unsigned char optimize; /* 0 with -O0: nothing is moved away from its place in the source, no __OPTIMIZE__ */
     unsigned char option_pthread; /* -pthread option */
     unsigned char enable_new_dtags; /* -Wl,--enable-new-dtags */
     unsigned int  cversion; /* supported C ISO version, 199901 (the default), 201112, ... */

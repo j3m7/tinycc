@@ -482,8 +482,10 @@ c11 or gnu11; @code{199901} otherwise.
 Specify content of next input file: respectively C, assembly, binary, or none.
 
 @item -O[n]
-Same as @option{-D__OPTIMIZE__} except for -O0.  @option{-Os} is treated
-the same as @option{-O1}.
+@option{-O0} keeps the code in the order of the source: the third expression
+of a @code{for} stands before the body. Otherwise it is moved behind it, which
+is faster, and @code{__OPTIMIZE__} is defined. Every other level, @option{-Os}
+too, is the same as no option.
 
 @item -M
 Just output makefile fragment with dependencies
