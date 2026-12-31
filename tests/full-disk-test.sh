@@ -12,6 +12,6 @@ no big.a -ar rcs big.a a.o b.o; [ ! -e big.a.tmp ] || { echo "WRONG: big.a.tmp s
 "$t" -ar rcs good.a a.o && mv a.o a.old && no a.o -ar x good.a
 for i in $(seq 900); do echo "#include \"a_header_with_a_long_name_$i.h\""; : > a_header_with_a_long_name_$i.h; done > c.c
 no c.d "$@" -MD -MF c.d -c c.c -o c.o
-if (trap '' XFSZ; ulimit -f 16; "$t" "$@" -E b.c -o b.i) 2> log || ! grep -q 'could not write' log; then echo "WRONG: -E into a file"; bad=1; fi
+no b.i "$@" -E b.c -o b.i
 if [ -e /dev/full ] && "$t" "$@" -E b.c > /dev/full 2> log; then echo "WRONG: -E to a full device"; bad=1; fi
 cd /; rm -r "$d"; [ $bad = 0 ] && echo right; exit $bad

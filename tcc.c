@@ -296,6 +296,7 @@ int main(int argc, char **argv)
     int argc0 = argc;
     char **argv0 = argv;
     FILE *ppfp = NULL;
+    char *ppname = NULL;
 
 redo:
     argc = argc0, argv = argv0;
@@ -338,6 +339,7 @@ redo:
         } else if (s->output_type == TCC_OUTPUT_PREPROCESS) {
             if (s->outfile && 0!=strcmp("-",s->outfile)) {
                 ppfp = tcc_fopen(s->outfile, "wb");
+                ppname = tcc_strdup(s->outfile);
                 if (!ppfp)
                     tcc_error_noabort("could not write '%s'", s->outfile);
             }
@@ -429,9 +431,11 @@ redo:
         goto redo;
     if (ppfp) {
         if (tcc_close_written(ppfp)) {
-            fprintf(stderr, "tcc: error: could not write the file of -o: %s\n", strerror(errno));
+            fprintf(stderr, "tcc: error: could not write '%s': %s\n", ppname, strerror(errno));
+            remove(ppname);
             ret = 1;
         }
+        tcc_free(ppname);
     } else if (fflush(stdout) || ferror(stdout)) {
         fprintf(stderr, "tcc: error: could not write the output: %s\n", strerror(errno));
         ret = 1;
