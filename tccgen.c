@@ -4212,6 +4212,18 @@ redo:
             ad->a.dllimport = 1;
             break;
         default:
+#ifdef TCC_TARGET_THUMB
+            { /* without these the code would be wrong */
+                const char *name = get_tok_str(t, NULL);
+                size_t len = strlen(name);
+                if (len > 4 && !strncmp(name, "__", 2))
+                    name += 2, len -= 4;
+                if ((len == 5 && !strncmp(name, "naked", 5))
+                    || (len == 6 && !strncmp(name, "target", 6))
+                    || (len == 3 && !strncmp(name, "pcs", 3)))
+                    tcc_error("the attribute '%s' is not supported", get_tok_str(t, NULL));
+            }
+#endif
             tcc_warning_c(warn_unsupported)("'%s' attribute ignored", get_tok_str(t, NULL));
             /* skip parameters */
 skip_param:
@@ -9082,6 +9094,10 @@ static int decl(int l)
 
             if (gnu_ext && (tok == TOK_ASM1 || tok == TOK_ASM2 || tok == TOK_ASM3)) {
                 ad.asm_label = asm_label_instr();
+#if defined TCC_TARGET_THUMB && defined CONFIG_TCC_ASM
+                if (l == VT_CONST && asm_parse_regvar(ad.asm_label) >= 0)
+                    tcc_error("a variable of the whole file can't be in a register");
+#endif
                 /* parse one last attribute list, after asm label */
                 parse_attribute(&ad);
             #if 0
