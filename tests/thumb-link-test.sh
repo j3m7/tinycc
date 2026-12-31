@@ -37,6 +37,9 @@ printf '.section .rwx,"awx",%%progbits\n.word 1\n' > wx.S; no "code that can be 
 echo 'int al __attribute__((aligned(8)));' > al.c; printf '.data\n.p2align 13\n.word 1\n' > al13.S; no "an alignment of 8192" "4096 is" al.c al13.S
 printf '.text\n.global _start\n_start: b .\n' > start2.S; if $t -B"$b" -nostdlib -o p start2.S > log 2>&1 || ! grep -q "is no function" log; then echo "WRONG: a start that is no function: $(cat log)"; bad=1; fi
 no "a shared library" "isn.t supported" -shared a.c
+printf '.text\n.global armf\n.type armf, %%function\narmf: .word 0xe12fff1e\n' > arm.S
+echo 'void armf(void); void g(void) { armf(); }' > arm1.c; echo 'void armf(void); void (*p)(void) = armf;' > arm2.c; echo 'void armf(void); void *g(void) { return armf; }' > arm3.c
+sed -i 's/^armf:/.arm\n&/' arm.S; if arm-none-eabi-as -o arm.o arm.S 2> /dev/null; then for n in 1 2 3; do no "ARM code, use $n" "is ARM code" arm$n.c arm.o; done; else echo "(no GNU assembler: ARM code not tried)"; fi
 # names wanted weakly
 echo 'int opt(void) __attribute__((weak)); int has(void) { return opt != 0; }' > wk.c; echo 'int opt(void) { return 1; }' > opt.c; echo 'int opt(void); int uses(void) { return opt(); }' > st.c
 $t -B"$b" -c opt.c && $t -ar rcs opt.a opt.o

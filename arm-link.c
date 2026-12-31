@@ -206,6 +206,14 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     sym_index = ELFW(R_SYM)(rel->r_info);
     sym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
 
+#ifdef TCC_TARGET_THUMB
+    /* a call, a jump or an address: the lowest bit says Thumb (AAELF32 5.5.3) */
+    if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC && sym->st_shndx != SHN_UNDEF
+        && !(sym->st_value & 1))
+        tcc_error_noabort("'%s' is ARM code, which this processor hasn't",
+            (char *)symtab_section->link->data + sym->st_name);
+#endif
+
     switch(type) {
         case R_ARM_PC24:
         case R_ARM_CALL:
@@ -282,9 +290,6 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
                 /* Relocation infos */
                 to_thumb = val & 1;
 #ifdef TCC_TARGET_THUMB
-                if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC && !(val & 1))
-                    tcc_error_noabort("'%s' is ARM code, which this processor"
-                        " hasn't", (char *)symtab_section->link->data + sym->st_name);
                 to_thumb = 1; /* there is nothing else */
 #endif
                 plt = s1->plt;
