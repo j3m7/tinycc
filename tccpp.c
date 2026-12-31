@@ -580,6 +580,8 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
         return strcpy(p, "<long double>");
     case TOK_LINENUM:
         return strcpy(p, "<linenumber>");
+    case TOK_PACKING:
+        return strcpy(p, "<packing>");
 
     /* above tokens have value, the ones below don't */
     case TOK_LT:
@@ -973,6 +975,7 @@ static inline int tok_size(const int *p)
     case TOK_LCHAR:
     case TOK_CFLOAT:
     case TOK_LINENUM:
+    case TOK_PACKING:
         return 1 + 1;
     case TOK_STR:
     case TOK_LSTR:
@@ -1001,6 +1004,7 @@ ST_INLN void tok_str_new(TokenString *s)
     s->len = s->need_spc = 0;
     s->allocated_len = 0;
     s->last_line_num = -1;
+    s->last_packing = -1;
 }
 
 ST_FUNC TokenString *tok_str_alloc(void)
@@ -1056,6 +1060,7 @@ ST_FUNC void begin_macro(TokenString *str, int alloc)
     str->prev = macro_stack;
     str->prev_ptr = macro_ptr;
     str->save_line_num = file->line_num;
+    str->save_packing = 0;
     macro_ptr = str->str;
     macro_stack = str;
 }
@@ -1066,6 +1071,8 @@ ST_FUNC void end_macro(void)
     macro_stack = str->prev;
     macro_ptr = str->prev_ptr;
     file->line_num = str->save_line_num;
+    if (str->save_packing)
+        *tcc_state->pack_stack_ptr = str->save_packing - 1;
     if (str->alloc == 0) {
         /* matters if str not alloced, may be tokstr_buf */
         str->len = str->need_spc = 0;
@@ -1094,6 +1101,7 @@ static void tok_str_add2(TokenString *s, int t, CValue *cv)
     case TOK_LCHAR:
     case TOK_CFLOAT:
     case TOK_LINENUM:
+    case TOK_PACKING:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1149,6 +1157,13 @@ ST_FUNC void tok_str_add_tok(TokenString *s)
         cval.i = s->last_line_num;
         tok_str_add2(s, TOK_LINENUM, &cval);
     }
+    /* and what #pragma pack has set: it may be something else by the time
+       these tokens are compiled */
+    if (*tcc_state->pack_stack_ptr != s->last_packing) {
+        s->last_packing = *tcc_state->pack_stack_ptr;
+        cval.i = s->last_packing;
+        tok_str_add2(s, TOK_PACKING, &cval);
+    }
     tok_str_add2(s, tok, &tokc);
 }
 
@@ -1176,6 +1191,7 @@ static inline void tok_get(int *t, const int **pp, CValue *cv)
     case TOK_CCHAR:
     case TOK_LCHAR:
     case TOK_LINENUM:
+    case TOK_PACKING:
         cv->i = *p++;
         break;
 #if LONG_SIZE == 4
@@ -3480,6 +3496,12 @@ redo:
             tok_get(&tok, &macro_ptr, &tokc);
             if (t == TOK_LINENUM) {
                 file->line_num = tokc.i;
+                goto redo;
+            }
+            if (t == TOK_PACKING) {
+                if (!macro_stack->save_packing)
+                    macro_stack->save_packing = *tcc_state->pack_stack_ptr + 1;
+                *tcc_state->pack_stack_ptr = tokc.i;
                 goto redo;
             }
             goto convert;
