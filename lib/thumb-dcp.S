@@ -55,42 +55,9 @@
     .syntax unified
     .arch armv8-m.main
 
-#define FUNC(name) .align 2; .global name; .type name, %function; name:
-#define END(name) .size name, .-name
-
-    .bss
-    .align 2
-    .type usable, %object
-    .size usable, 4
-usable:
-    .space 4
+#include "thumb-dcp.h"
 
     .text
-
-/* The only place that finds the word, for all of this file: WHERE before a
-   function, and ADDRESS as its first instructions. */
-#ifdef __FDPIC__
-#define WHERE(n) .align 2; where##n: .word usable(GOTOFF)
-#define ADDRESS(r, n)              \
-    ldr r, where##n               ;\
-    add r, r9
-#else
-#define WHERE(n) .align 2; where##n: .word usable - . - 12
-#define ADDRESS(r, n)              \
-    ldr r, where##n               ;\
-    add r, pc /* 12 after the word */
-#endif
-
-/* void __thumb_has(unsigned): what the processor has that this program may use,
-   for the start-up code to say. Bit 0: this coprocessor, with number 4. Without
-   a call it is not used. */
-    WHERE(0)
-FUNC(__thumb_has)
-    ADDRESS(r1, 0)
-    and r0, r0, #1
-    str r0, [r1]
-    bx lr
-END(__thumb_has)
 
 /* first and second: the numbers; how: add or subtract; op: what the result is
    read as. The first read leaves the state as it is, for its upper half. */

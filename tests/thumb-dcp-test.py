@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""thumb-dcp-test.py <directory with thumb-tcc and thumb-libtcc1.a> [rounds]: lib/thumb-dcp.S in an emulator (unicorn) that has no such
-coprocessor. Its instructions raise an exception there, and a model answers them: IEEE 754, but subnormal numbers are zero on the way in
-and out, as the RP2350's datasheet says (3.6.2.9). Every result must have the bits of the function in software, whatever the numbers, the
+"""thumb-dcp-test.py <directory with thumb-tcc and thumb-libtcc1.a> [rounds]: lib/thumb-dcp.S and lib/thumb-ddiv.S in an emulator (unicorn)
+that has no such coprocessor. Its instructions raise an exception there, and a model answers them: IEEE 754, but subnormal numbers are zero on the way in
+and out, as the RP2350's datasheet says (3.6.2.9). Of a division it does only the coprocessor's part, with the chip's table for 1/Y (tests/thumb-ddiv-proof.c). Every result must have the bits of the function in software, whatever the numbers, the
 registers a function has to keep must be kept, and without __thumb_has(1) no such instruction may run. What the chip itself does is
 for thumb-dcp-test.c to say, on a board. Needs arm-none-eabi-binutils."""
 import os, random, struct, subprocess, sys, tempfile
@@ -11,7 +11,7 @@ from unicorn import arm_const as A
 
 where, rounds = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20000
 SIGN, INF, MASK = 1 << 63, 0x7ff << 52, (1 << 64) - 1
-NAMES = ["__aeabi_dadd", "__aeabi_dsub", "__aeabi_drsub", "__aeabi_dmul"]
+NAMES = ["__aeabi_dadd", "__aeabi_dsub", "__aeabi_drsub", "__aeabi_dmul", "__aeabi_ddiv"]
 exp = lambda x: x >> 52 & 0x7ff
 flush = lambda x: x if exp(x) else x & SIGN
 as_float = lambda x: struct.unpack("<d", struct.pack("<Q", x))[0]
@@ -38,12 +38,17 @@ class Coprocessor:
             elif (op, crm) == (1, 1): self.y = flush(v); self.did.append("y")
             elif (op, crm) == (2, 0): self.sticky = v != 0; self.did.append("low")
             elif (op, crm) == (3, 0): self.high = v | self.sticky; self.did.append("high")
+            elif (op, crm) == (4, 0): self.quotient = v; self.did.append("quotient")
             else: raise SystemExit(f"unknown: mcrr {op} c{crm}")
         elif kind & 0xff00 == 0xee00:                           # cdp
             self.did.append({(0, 1, 0): "compare", (1, 1, 0): "add", (1, 1, 1): "sub", (8, 0, 1): "round"}[h1 >> 4 & 15, h2 & 15, h2 >> 5 & 7])
         elif kind in (0xec50, 0xfc50):                          # mrrc, mrrc2
-            if crm in (4, 5) and not op:
-                v = self.mantissa(self.y if crm == 5 else self.x)
+            if crm in (4, 5):
+                v = self.mantissa(self.y if crm == 5 else self.x) >> op
+            elif (op, crm) == (2, 1):                           # 1/Y from its upper 8 bits, and Y one place further up
+                v = self.mantissa(self.y) >> 31
+                v = v << 32 | (int(256 / (1 + ((v >> 24 & 127) + 0.5) / 128) + 0.5) << 23)
+                self.did.append("1/y")
             else:
                 v = self.result(op)
                 assert crm == 0
@@ -55,13 +60,24 @@ class Coprocessor:
     def result(self, op):
         did = [d for d in self.did if d != "peek"]
         a, b = as_float(self.x), as_float(self.y)
-        want = {1: ["x", "y", "compare", "add", "round"], 3: ["x", "y", "compare", "sub", "round"], 5: ["x", "y", "low", "high", "round"]}
+        want = {1: ["x", "y", "compare", "add", "round"], 3: ["x", "y", "compare", "sub", "round"], 5: ["x", "y", "low", "high", "round"], 7: ["x", "y", "1/y", "quotient", "round"]}
         assert did == want[op], did
         if op == 5:
             if exp(self.x) not in (0, 0x7ff) and exp(self.y) not in (0, 0x7ff):
                 whole = self.mantissa(self.x) * self.mantissa(self.y)
                 assert self.high == whole >> 64 | (whole & MASK != 0), "the product"
             return flush(as_bits(a * b))
+        if op == 7:
+            sign = (self.x ^ self.y) & SIGN
+            if exp(self.x) in (0, 0x7ff) or exp(self.y) in (0, 0x7ff):
+                if a != a or b != b or a == b == 0 or abs(a) == abs(b) == float("inf"): return 0xfff8 << 48
+                return sign | (INF if b == 0 or abs(a) == float("inf") else 0)
+            n = self.quotient.bit_length() - 53
+            m, rest = self.quotient >> n, self.quotient & (1 << n) - 1
+            m += rest > 1 << n - 1 or rest == 1 << n - 1 and m & 1
+            e = exp(self.x) - exp(self.y) + 1023 + n + 52 - 57              # a quotient of 1 is 2^57 here
+            if m >> 53: m >>= 1; e += 1
+            return sign | (0 if e < 1 else INF if e > 2046 else e << 52 | m & (1 << 52) - 1)
         return flush(as_bits(a + b if op == 1 else a - b))
 
 
@@ -73,9 +89,25 @@ def number(near=None):
     return SEED.getrandbits(1) << 63 | e << 52 | m
 
 
+def hard():
+    """Mantissas whose quotient lies as near as can be beside half a unit, or beside a number that a double holds: A 2^n = B Q + d."""
+    while True:
+        n, half = SEED.choice([53, 54]), SEED.getrandbits(1)
+        q = SEED.randrange(1 << 52 + half, 1 << 53 + half) | 1; n -= not half
+        d = SEED.choice([1, -1]) * SEED.choice([1, 1, 3, 5, 7, SEED.getrandbits(20) | 1])
+        b = -d * pow(q, -1, 1 << n) % (1 << n); a = b * q + d >> n
+        if b >> 52 == 1 and a >> 52 == 1: return a & (1 << 52) - 1, b & (1 << 52) - 1
+
+
 def pair():
     a = number(); b = number(a)
-    how = SEED.randrange(6)
+    how = SEED.randrange(9)
+    if how >= 6:                                                                         # quotients: hard to round, and at the checks' edges
+        x, y = hard()
+        if how == 8: x, y = a & (1 << 52) - 1, b & (1 << 52) - 1
+        e = SEED.choice([1, 2, 511, 512, 513, 1023, 1534, 1535, 1536, 2046, SEED.randrange(512, 1536), SEED.randrange(2048)])
+        f = SEED.choice([1, 2, 515, 516, 517, 1023, 1530, 1531, 1532, 2046, SEED.randrange(516, 1532), max(0, min(2047, e - SEED.randrange(-1030, 1031)))])
+        return a & SIGN | e << 52 | x, b & SIGN | f << 52 | y
     if how == 0: b = a ^ SEED.choice([0, SIGN]) ^ SEED.choice([0, 0, 1, 2])              # the same, or nearly
     if how == 1: b = b & ~INF | max(0, min(2047, 1023 - exp(a) + SEED.randrange(-3, 4))) << 52     # a product at the lower end
     if how == 2: b = b & ~INF | max(0, min(2047, 1023 + 2046 - exp(a) + SEED.randrange(-3, 4))) << 52      # at the upper
@@ -130,7 +162,7 @@ def call(name, a, b=0):
     return uc.reg_read(REGS[0]) | uc.reg_read(REGS[1]) << 32
 
 
-cases, wrong, long_way = [pair() for _ in range(rounds)], 0, 0
+cases, wrong, long_way, divided = [pair() for _ in range(rounds)], 0, 0, 0
 for a, b in cases[:200]:
     for n in NAMES: call(n, a, b)
 if cp.count: sys.exit("the coprocessor is used without a word that it may be")
@@ -140,10 +172,13 @@ if cp.count: sys.exit("another bit than 0 opens it")
 call("__thumb_has", 1)
 for a, b in cases:
     for n in NAMES:
+        cp.did = ["nothing"]
         have, soft = call(n, a, b), call(n.replace("aeabi", "thumb"), a, b)
         long_way += cp.did[-1] == "peek"
+        divided += "quotient" in cp.did and n == "__aeabi_ddiv"
         if have != soft:
             wrong += 1
             if wrong < 10: print(f"{n} {a:016x} {b:016x}: {have:016x}, in software {soft:016x}")
-print(f"thumb-dcp: {'right' if not wrong else f'{wrong} wrong'}, {len(cases) * 4} results, {long_way} of them the long way")
+print(f"thumb-dcp: {'right' if not wrong else f'{wrong} wrong'}, {len(cases) * 5} results, {long_way} of the first four's the long way, {divided} quotients by the coprocessor")
+if divided < rounds / 20: sys.exit("too few quotients")
 sys.exit(wrong != 0)

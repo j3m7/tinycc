@@ -1,4 +1,4 @@
-/* On an RP2350, from a task that may use its double-precision coprocessor: lib/thumb-dcp.S against the functions in software,
+/* On an RP2350, from a task that may use its double-precision coprocessor: lib/thumb-dcp.S and lib/thumb-ddiv.S against the functions in software,
    bit for bit, NaN and the sign of zero too. thumb-dcp-test.py does it with a model of the coprocessor; this asks the chip.
    Compiled with our compiler and its library:
      thumb-dcp-test [thousands of random pairs [seed]]
@@ -16,8 +16,8 @@ typedef unsigned long long u64;
 #define EXP(x) ((int)((x) >> 52 & 0x7ff))
 
 #ifdef __thumb__
-u64 __aeabi_dadd(u64, u64), __aeabi_dsub(u64, u64), __aeabi_drsub(u64, u64), __aeabi_dmul(u64, u64);
-u64 __thumb_dadd(u64, u64), __thumb_dsub(u64, u64), __thumb_drsub(u64, u64), __thumb_dmul(u64, u64);
+u64 __aeabi_dadd(u64, u64), __aeabi_dsub(u64, u64), __aeabi_drsub(u64, u64), __aeabi_dmul(u64, u64), __aeabi_ddiv(u64, u64);
+u64 __thumb_dadd(u64, u64), __thumb_dsub(u64, u64), __thumb_drsub(u64, u64), __thumb_dmul(u64, u64), __thumb_ddiv(u64, u64);
 #else /* the machine's arithmetic, with the NaN of the functions in software */
 static double D(u64 x) { double d; memcpy(&d, &x, 8); return d; }
 static u64 nan_of(u64 a, u64 b, double d)
@@ -34,6 +34,7 @@ BOTH(dadd, larger_first(a, b) ? b : a, larger_first(a, b) ? a : b, D(a) + D(b))
 BOTH(dsub, (b & ~SIGN) > INF ? a : larger_first(a, b) ? b ^ SIGN : a, (b & ~SIGN) > INF ? b : larger_first(a, b) ? a : b ^ SIGN, D(a) - D(b))
 BOTH(drsub, (a & ~SIGN) > INF ? b : larger_first(b, a) ? a ^ SIGN : b, (a & ~SIGN) > INF ? a : larger_first(b, a) ? b : a ^ SIGN, D(b) - D(a))
 BOTH(dmul, a & ~SIGN, b & ~SIGN, D(a) * D(b))
+BOTH(ddiv, a & ~SIGN, b & ~SIGN, D(a) / D(b))
 #endif
 
 static u64 seed, sum;
@@ -42,12 +43,12 @@ static u64 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
 
 static void one(u64 a, u64 b)
 {
-    static u64 (*const f[])(u64, u64) = { __aeabi_dadd, __aeabi_dsub, __aeabi_drsub, __aeabi_dmul };
-    static u64 (*const s[])(u64, u64) = { __thumb_dadd, __thumb_dsub, __thumb_drsub, __thumb_dmul };
-    static const char *const name[] = { "+", "-", "reverse -", "*" };
+    static u64 (*const f[])(u64, u64) = { __aeabi_dadd, __aeabi_dsub, __aeabi_drsub, __aeabi_dmul, __aeabi_ddiv };
+    static u64 (*const s[])(u64, u64) = { __thumb_dadd, __thumb_dsub, __thumb_drsub, __thumb_dmul, __thumb_ddiv };
+    static const char *const name[] = { "+", "-", "reverse -", "*", "/" };
     int i;
     pairs++;
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         u64 x = f[i](a, b), y = s[i](a, b);
         if (x != y && wrong++ < 20)
             printf("wrong: %016llx %s %016llx = %016llx, in software %016llx\n", a, name[i], b, x, y);
@@ -74,6 +75,34 @@ static u64 number(u64 near)
     if (r & 3) e = EXP(near) + (int)((r >> 8) % 120) - 60;
     else e = (r >> 8) & 1 ? es[(r >> 12) % E] : (int)((r >> 12) % 2048);
     return (r & 4 ? SIGN : 0) | (u64)(e & 0x7ff) << 52 | (m & FRACTION);
+}
+
+/* mantissas whose quotient lies as near as can be beside half a unit in the last place, or beside a number that a double holds:
+   a * 2^n = b * q + d, where q has 54 or 53 bits, is odd, and d is small */
+static void hard(u64 *a, u64 *b)
+{
+    for (;;) {
+        u64 r = rnd(), q, x, lo, hi, mid, all, y;
+        int half = r & 1, n = 52 + half + (r >> 1 & 1), i, d = r >> 2 & 3 ? 1 + 2 * (int)(r >> 4 & 7) : 1 | (int)(r >> 4 & 0xfffff);
+        if (r >> 40 & 1) d = -d;
+        q = (rnd() & ((1ull << (52 + half)) - 1)) | 1ull << (52 + half) | 1;
+        for (x = q, i = 0; i < 5; i++) x *= 2 - q * x;          /* 1/q, modulo 2^64 */
+        all = (1ull << n) - 1;
+        y = -(u64)(long long)d * x & all;
+        if (y >> 52 != 1) continue;
+        lo = (y & 0xffffffff) * (q & 0xffffffff);               /* y * q + d, 128 bits */
+        mid = (y >> 32) * (q & 0xffffffff) + (lo >> 32);
+        hi = (y >> 32) * (q >> 32) + (mid >> 32);
+        mid = (mid & 0xffffffff) + (y & 0xffffffff) * (q >> 32);
+        hi += mid >> 32;
+        lo = (lo & 0xffffffff) | mid << 32;
+        x = lo + (u64)(long long)d;
+        hi += d < 0 ? -(x > lo) : x < lo;
+        x = hi << (64 - n) | x >> n;
+        if (x >> 52 != 1) continue;
+        *a = x & FRACTION; *b = y & FRACTION;
+        return;
+    }
 }
 
 int main(int argc, char **argv)
@@ -127,6 +156,19 @@ int main(int argc, char **argv)
         both(a, a + (1ull << (r >> 32) % 53) - (r >> 40 & 1));
     }
     part("sums next to a power of two, and cancellation");
+    /* quotients that are hard to round, those with a small remainder, and exponents where the coprocessor isn't asked any more */
+    for (i = 0; i < 40000; i++) {
+        static const short at[] = { 1, 2, 511, 512, 513, 515, 516, 517, 1023, 1530, 1531, 1532, 1534, 1535, 1536, 2045, 2046 };
+        u64 s = rnd();
+        r = rnd();
+        hard(&a, &b);
+        one((r & SIGN) | (u64)(512 + (r >> 8) % 1024) << 52 | a, (u64)(516 + (r >> 24) % 1016) << 52 | b);
+        one((u64)at[(r >> 40) % 17] << 52 | a, (r & SIGN) | (u64)at[(r >> 48) % 17] << 52 | b);
+        both((u64)at[s % 17] << 52 | ms[(s >> 8) % M], (u64)at[(s >> 16) % 17] << 52 | ms[(s >> 24) % M]);
+        a = (s >> 38 | 1ull << 25) * (r >> 37 | 1ull << 26);    /* without a remainder */
+        one((u64)1023 << 52 | (a >> 52 ? a : a << 1) & FRACTION, (u64)1023 << 52 | (r >> 37 | 1ull << 26) << 26 & FRACTION);
+    }
+    part("quotients: hard to round, at the edges, exact");
     for (i = 0; i < n; i++) {
         a = number(b);
         b = number(a);

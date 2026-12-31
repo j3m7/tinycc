@@ -32,8 +32,10 @@
    remainder below 1.6 b, so with the second q is right or too small by one.
    That makes a difference only when it ends in 01, and is looked at then.
 
-   Zero, subnormal numbers, infinity and NaN, on either side, are for C. */
-FUNC(__aeabi_ddiv)
+   Zero, subnormal numbers, infinity and NaN, on either side, are for C.
+
+   __aeabi_ddiv (thumb-ddiv.S) comes here when it can't use the coprocessor. */
+FUNC(__thumb_ddiv_int)
     push {r4-r8, lr}
     ubfx r12, r1, #20, #11
     ubfx lr, r3, #20, #11
@@ -128,7 +130,7 @@ FUNC(__aeabi_ddiv)
 9:
     pop {r4-r8, lr}
     b __thumb_ddiv
-END(__aeabi_ddiv)
+END(__thumb_ddiv_int)
 
 /******************************************************/
 /* Comparisons: 1 or 0, and 0 with a NaN */
