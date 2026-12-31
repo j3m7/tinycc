@@ -447,6 +447,9 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
             add32le(ptr, val);
             return;
         case R_ARM_REL32:
+            if (s1->static_pie && sym->st_shndx == SHN_UNDEF)
+                /* it would be 0 minus a place that nobody knows yet */
+                tcc_error_noabort("the distance to weak '%s', which isn't defined", (char *) symtab_section->link->data + sym->st_name);
             add32le(ptr, val - addr);
             return;
         case R_ARM_GOTPC:

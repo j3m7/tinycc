@@ -3999,6 +3999,51 @@ static char *load_strings(int fd, unsigned long file_offset, unsigned long size)
     return data;
 }
 
+#ifdef TCC_TARGET_THUMB
+/* Does the file say that it passes floats in registers of the FPU?
+   (Tag_ABI_VFP_args is 1; "Addenda to, and Errata in, the ABI for the Arm
+   Architecture", 3.3) */
+static int hard_float_args(const unsigned char *p, unsigned long size)
+{
+    const unsigned char *end = p + size, *start;
+    unsigned long len, tag, value;
+    int shift;
+
+    if (size < 16 || *p++ != 'A')
+        return 0;
+    len = read32le((unsigned char *)p);
+    if (len > size - 1 || memcmp(p + 4, "aeabi", 6) || p[10] != 1)
+        return 0; /* only what counts for the whole file */
+    start = p + 10, p += 15;
+    len = read32le((unsigned char *)start + 1);
+    if (len < 5 || len > (unsigned long)(end - start))
+        return 0;
+    end = start + len;
+    while (p < end) {
+        for (tag = 0, shift = 0; p < end; shift += 7) {
+            tag |= shift < 28 ? (*p & 127ul) << shift : 0;
+            if (!(*p++ & 128))
+                break;
+        }
+        value = 0;
+        if (tag == 32 || !(tag == 4 || tag == 5 || (tag > 32 && (tag & 1))))
+            for (shift = 0; p < end; shift += 7) {
+                value |= shift < 28 ? (*p & 127ul) << shift : 0;
+                if (!(*p++ & 128))
+                    break;
+            }
+        if (tag == 4 || tag == 5 || tag == 32 || (tag > 32 && (tag & 1))) {
+            while (p < end && *p)
+                p++;
+            p++;
+        }
+        if (tag == 28)
+            return value == 1;
+    }
+    return 0;
+}
+#endif
+
 ST_FUNC int tcc_load_object_file(TCCState *s1,
                                 int fd, unsigned long file_offset)
 {
@@ -4069,6 +4114,17 @@ invalid:
         }
 	if (sh->sh_flags & SHF_COMPRESSED)
 	    seencompressed = 1;
+#ifdef TCC_TARGET_THUMB
+	if (sh->sh_type == SHT_ARM_ATTRIBUTES && sh->sh_size) {
+	    unsigned char *a = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
+	    int hard = hard_float_args(a, sh->sh_size);
+	    tcc_free(a);
+	    if (hard) {
+	        tcc_error_noabort("the file passes floats in registers of the FPU (-mfloat-abi=hard)");
+	        goto the_end;
+	    }
+	}
+#endif
     }
 
     /* now examine each section and try to merge its content with the

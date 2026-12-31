@@ -1,5 +1,12 @@
 /* The memory functions of the run time ABI, by those of the C library. In a
-   file of their own: a C library may have better ones. */
+   file of their own: a C library may have better ones.
+
+   Copyright (c) 2026 Julio Martinez
+
+   Copying and distribution of this file, with or without modification,
+   are permitted in any medium without royalty provided the copyright
+   notice and this notice are preserved.  This file is offered as-is,
+   without any warranty. */
 
 void *memcpy(void *, const void *, __SIZE_TYPE__);
 void *memmove(void *, const void *, __SIZE_TYPE__);

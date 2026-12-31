@@ -52,6 +52,12 @@ printf '.syntax unified\n.thumb\n.text\n.weak gone\n.global j\n.type j, %%functi
 if $t -B"$b" -nostdlib -o wj start.S wj.S > log 2>&1; then
     [ "$(od -An -v -tx1 wj | tr -d ' \n' | grep -c 'aff30080aff30080aff300807047')" = 1 ] || { echo "WRONG: jumps to a weak name that isn't there"; bad=1; }
 else echo "WRONG: jumps to a weak name are refused: $(cat log)"; bad=1; fi
+printf '.data\n.weak gone\n.word gone - .\n' > wd.S; no "the distance to a weak name that isn't there" "the distance to weak 'gone'" wd.S; yes "with a fixed address" -static wd.S
+# files whose functions take floats in other registers (.eabi_attribute 28)
+if arm-none-eabi-as --version > /dev/null 2>&1; then
+    for n in 0 1 3; do printf '.cpu cortex-m33\n.fpu fpv5-sp-d16\n.eabi_attribute 28, %s\n.eabi_attribute 67, "2.09"\n.data\n.word 1\n' $n > ha.s; arm-none-eabi-as -o ha$n.o ha.s; done
+    yes "floats in core registers" ha0.o; no "floats in registers of the FPU" "mfloat-abi=hard" ha1.o; yes "no matter which" ha3.o
+fi
 # a named section, first without values
 echo '__attribute__((section(".mine"))) int z1;' > z1.c; echo '__attribute__((section(".mine"))) int z2 = 5;' > z2.c; $t -B"$b" -c z1.c; $t -B"$b" -c z2.c
 yes "a section without and with values" z1.o z2.o; yes "in the other order" z2.o z1.o

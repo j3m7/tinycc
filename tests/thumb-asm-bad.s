@@ -44,3 +44,4 @@ only the unified syntax is supported|.syntax divided
 'popeq' has to be the last|itt eq; popeq {pc}; moveq r0, #1
 'bkpteq' can't have a condition|it eq; bkpteq #1
 an it block without all its instructions|ite eq; moveq r0, #1; .word 1
+isn't defined yet|.set k2, k1

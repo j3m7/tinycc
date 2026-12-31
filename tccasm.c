@@ -349,10 +349,9 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
 		if (esym1 && esym1->st_shndx == esym2->st_shndx
 		    && esym1->st_shndx != SHN_UNDEF
 #ifdef TCC_TARGET_THUMB
-		    /* '.word function - .': the linker adds the Thumb bit */
+		    /* '.word function - label': the linker adds the Thumb bit */
 		    && !(asm_in_word && ELFW(ST_TYPE)(esym1->st_info) == STT_FUNC
-			 && e2.v == ind
-			 && e2.sym == asm_section_sym(s1, cur_text_section))
+			 && esym2->st_shndx == cur_text_section->sh_num)
 #endif
 		    ) {
 		    /* we also accept defined symbols in the same section */
@@ -490,14 +489,30 @@ static Sym* set_symbol(TCCState *s1, int label)
     ExprValue e;
     Sym *sym;
     ElfSym *esym;
+#ifdef TCC_TARGET_THUMB
+    int type = STT_NOTYPE;
+#endif
     next();
     asm_expr(s1, &e);
     n = e.v;
     esym = elfsym(e.sym);
+#ifdef TCC_TARGET_THUMB
+    if (e.sym && (!esym || esym->st_shndx == SHN_UNDEF))
+        tcc_error("'%s' is set to a name that isn't defined yet", get_tok_str(label, NULL));
+    if (esym && !e.v)
+        type = ELFW(ST_TYPE)(esym->st_info); /* another name of the same */
+#endif
     if (esym)
 	n += esym->st_value;
     sym = asm_new_label1(s1, label, 2, esym ? esym->st_shndx : SHN_ABS, n);
-    elfsym(sym)->st_other |= ST_ASM_SET;
+    esym = elfsym(sym);
+    esym->st_other |= ST_ASM_SET;
+#ifdef TCC_TARGET_THUMB
+    if (type == STT_FUNC && IS_ASM_SYM(sym))
+        sym->type.t |= VT_ASM_FUNC;
+    if (type == STT_FUNC || type == STT_OBJECT)
+        esym->st_info = ELFW(ST_INFO)(ELFW(ST_BIND)(esym->st_info), type);
+#endif
     return sym;
 }
 

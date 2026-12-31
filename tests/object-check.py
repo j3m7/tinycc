@@ -24,6 +24,7 @@ for e in elfs:
         s = e + shoff + 40 * i; fields += [(s + 4 * k, 4) for k in range(10)]
         kind, _, _, off, size = struct.unpack_from("<5I", good, s + 4)
         if kind == 2: fields += [(e + off + o + k, w) for o in range(0, size, 16) for k, w in ((0, 4), (4, 4), (8, 4), (12, 1), (14, 2))]
+        if kind == 0x70000003: fields += [(e + off + o, 1) for o in range(min(size, 200))] * 4    # attributes
         if kind == 9: fields += [(e + off + o, 4) for o in range(0, size, 4)]
 small = [0, 1, 2, 3, 4, 7, 8, 0xff, 0x7fff, 0x8000, 0xfeff, 0xff00, 0xfff1, 0xfff2, 0xffff, 0x7fffffff, 0x80000000, 0xfffffff0, 0xffffffff]
 with tempfile.TemporaryDirectory() as d:
