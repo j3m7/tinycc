@@ -54,8 +54,15 @@ static wchar_t ws[] = L"a\xfffffff0";
 static void * __attribute__((noinline)) up(void) { return __builtin_frame_address(1); }
 static void * __attribute__((noinline)) back_to(int l) { return l ? __builtin_return_address(1) : 0; }
 
+/* the value of a character constant is that of a char, which has no sign here (C11 6.4.4.4p10; AAPCS32, "Arithmetic Types") */
+#if '\xff' != 255 || '\377' < 0
+#error '\xff' has a sign
+#endif
+static int which(char c) { switch (c) { case '\xe9': return 1; case '\0': return 2; } return 0; }
+
 int main(void)
 {
+    { char c = '\xff'; OK("a character constant", c == '\xff' && '\xff' == 255 && which('\xe9') == 1 && which((char)0xe9) == 1 && sizeof '\xff' == sizeof(int)); }
     OK("frame of the caller", up() == __builtin_frame_address(0));
     OK("return address of the caller", back_to(1) == __builtin_return_address(0));
     OK("wchar_t", UINT(ws[0]) && UINT(L'a') && UINT(*L"a") && (wchar_t)-1 > 0 && L'\xffffffff' > 0 && ws[1] == 0xfffffff0u && sizeof ws == 12);

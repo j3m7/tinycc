@@ -2199,8 +2199,11 @@ static void parse_string(const char *s, int len)
             if (is_long)
                 c = ((nwchar_t *)tokcstr.data)[i];
             else
-                c = (c << 8) | ((char *)tokcstr.data)[i];
+                c = (c << 8) | ((unsigned char *)tokcstr.data)[i];
         }
+        /* the value of a 'char', as an int (C11 6.4.4.4p10) */
+        if (!is_long && n == 1 && !tcc_state->char_is_unsigned)
+            c = (signed char)c;
         tokc.i = c;
     } else {
         tokc.str.size = tokcstr.size;
