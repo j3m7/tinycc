@@ -3895,13 +3895,14 @@ LIBTCCAPI int tcc_output_file(TCCState *s, const char *filename)
 ST_FUNC ssize_t full_read(int fd, void *buf, size_t count) {
     char *cbuf = buf;
     size_t rnum = 0;
-    while (1) {
+    while (rnum < count) {
         ssize_t num = read(fd, cbuf, count-rnum);
         if (num < 0) return num;
-        if (num == 0) return rnum;
+        if (num == 0) break;
         rnum += num;
         cbuf += num;
     }
+    return rnum;
 }
 
 ST_FUNC void *load_data(int fd, unsigned long file_offset, unsigned long size)
@@ -3989,12 +3990,31 @@ PUB_FUNC int tcc_object_check(ElfW(Ehdr) *h, ElfW(Shdr) *shdr, unsigned long lon
     return 1;
 }
 
-/* a table of strings, with an end also when the file has none */
-static char *load_strings(int fd, unsigned long file_offset, unsigned long size)
+/* An object file: at 'offset' in the file 'fd', or at 'mem' when that is
+   there. */
+typedef struct {
+    int fd;
+    unsigned long offset;
+    const unsigned char *mem;
+} ObjectFile;
+
+/* 'size' bytes at 'at' of it, which the caller knows to be inside */
+static void object_read(ObjectFile *f, void *to, unsigned long at, unsigned long size)
+{
+    if (f->mem) {
+        memcpy(to, f->mem + at, size);
+    } else {
+        lseek(f->fd, f->offset + at, SEEK_SET);
+        full_read(f->fd, to, size);
+    }
+}
+
+/* a table of it, and a 0 behind: an end for strings also when the file has
+   none */
+static void *object_table(ObjectFile *f, unsigned long at, unsigned long size)
 {
     char *data = tcc_malloc(size + 1);
-    lseek(fd, file_offset, SEEK_SET);
-    full_read(fd, data, size);
+    object_read(f, data, at, size);
     data[size] = 0;
     return data;
 }
@@ -4044,8 +4064,8 @@ static int hard_float_args(const unsigned char *p, unsigned long size)
 }
 #endif
 
-ST_FUNC int tcc_load_object_file(TCCState *s1,
-                                int fd, unsigned long file_offset)
+/* 'file_size': so many bytes there are of it at most */
+static int load_object(TCCState *s1, ObjectFile *f, long long file_size)
 {
     ElfW(Ehdr) ehdr;
     ElfW(Shdr) *shdr, *sh;
@@ -4059,11 +4079,12 @@ ST_FUNC int tcc_load_object_file(TCCState *s1,
     ElfW(Sym) *sym, *symtab;
     ElfW_Rel *rel;
     Section *s;
-    long long file_size;
     unsigned long strtab_size = 0;
 
-    lseek(fd, file_offset, SEEK_SET);
-    if (tcc_object_type(fd, &ehdr) != AFF_BINTYPE_REL)
+    if (file_size < (long long)sizeof ehdr)
+        goto invalid;
+    object_read(f, &ehdr, 0, sizeof ehdr);
+    if (memcmp(&ehdr, ELFMAG, 4) || ehdr.e_type != ET_REL)
         goto invalid;
     /* test CPU specific stuff */
     if (ehdr.e_ident[5] != ELFDATA2LSB ||
@@ -4071,12 +4092,10 @@ ST_FUNC int tcc_load_object_file(TCCState *s1,
 invalid:
         return tcc_error_noabort("invalid object file");
     }
-    file_size = lseek(fd, 0, SEEK_END) - (long long)file_offset;
     if (!tcc_object_check(&ehdr, NULL, file_size))
         goto invalid;
     /* read sections */
-    shdr = load_data(fd, file_offset + ehdr.e_shoff,
-                     sizeof(ElfW(Shdr)) * ehdr.e_shnum);
+    shdr = object_table(f, ehdr.e_shoff, sizeof(ElfW(Shdr)) * ehdr.e_shnum);
     if (!tcc_object_check(&ehdr, shdr, file_size)) {
         tcc_free(shdr);
         goto invalid;
@@ -4085,7 +4104,7 @@ invalid:
 
     /* load section names */
     sh = &shdr[ehdr.e_shstrndx];
-    strsec = load_strings(fd, file_offset + sh->sh_offset, sh->sh_size);
+    strsec = object_table(f, sh->sh_offset, sh->sh_size);
 
     /* load symtab and strtab */
     old_to_new_syms = NULL;
@@ -4104,19 +4123,19 @@ invalid:
                 goto the_end;
             }
             nb_syms = sh->sh_size / sizeof(ElfW(Sym));
-            symtab = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
+            symtab = object_table(f, sh->sh_offset, sh->sh_size);
             sm_table[i].s = symtab_section;
 
             /* now load strtab */
             sh = &shdr[sh->sh_link];
-            strtab = load_strings(fd, file_offset + sh->sh_offset, sh->sh_size);
+            strtab = object_table(f, sh->sh_offset, sh->sh_size);
             strtab_size = sh->sh_size;
         }
 	if (sh->sh_flags & SHF_COMPRESSED)
 	    seencompressed = 1;
 #ifdef TCC_TARGET_THUMB
 	if (sh->sh_type == SHT_ARM_ATTRIBUTES && sh->sh_size) {
-	    unsigned char *a = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
+	    unsigned char *a = object_table(f, sh->sh_offset, sh->sh_size);
 	    int hard = hard_float_args(a, sh->sh_size);
 	    tcc_free(a);
 	    if (hard) {
@@ -4240,10 +4259,7 @@ invalid:
         sm_table[i].s = s;
         /* concatenate sections */
         if (sh->sh_type != SHT_NOBITS && size) {
-            unsigned char *ptr;
-            lseek(fd, file_offset + sh->sh_offset, SEEK_SET);
-            ptr = s->data + offset;
-            full_read(fd, ptr, size);
+            object_read(f, s->data + offset, sh->sh_offset, size);
         }
         if (!strcmp(sh_name, ".note.GNU-stack"))
             s1->seen_execstack |=
@@ -4429,6 +4445,13 @@ invalid:
     return ret;
 }
 
+ST_FUNC int tcc_load_object_file(TCCState *s1,
+                                int fd, unsigned long file_offset)
+{
+    ObjectFile f = { fd, file_offset, NULL };
+    return load_object(s1, &f, lseek(fd, 0, SEEK_END) - (long long)file_offset);
+}
+
 typedef struct ArchiveHeader {
     char ar_name[16];           /* name of this member */
     char ar_date[12];           /* file mtime */
@@ -4449,13 +4472,11 @@ static unsigned long long get_be(const uint8_t *b, int n)
     return ret;
 }
 
-static int read_ar_header(int fd, int offset, ArchiveHeader *hdr)
+/* the header of which 'len' bytes were read */
+static int check_ar_header(ArchiveHeader *hdr, int len)
 {
     char *p, *e;
-    int len;
-    lseek(fd, offset, SEEK_SET);
-    len = full_read(fd, hdr, sizeof(ArchiveHeader));
-    if (len != sizeof(ArchiveHeader))
+    if (len < (int)sizeof(ArchiveHeader))
         return len ? -1 : 0;
     if (memcmp(hdr->ar_fmag, ARFMAG, sizeof hdr->ar_fmag))
         return -1;
@@ -4464,19 +4485,70 @@ static int read_ar_header(int fd, int offset, ArchiveHeader *hdr)
         --e;
     *e = '\0';
     hdr->ar_size[sizeof hdr->ar_size-1] = 0;
-    return len;
+    return sizeof(ArchiveHeader);
+}
+
+static int read_ar_header(int fd, int offset, ArchiveHeader *hdr)
+{
+    lseek(fd, offset, SEEK_SET);
+    return check_ar_header(hdr, full_read(fd, hdr, sizeof(ArchiveHeader)));
+}
+
+/* Most members of a library are small, and a program takes many. Each read
+   has its price on a small system, so a member comes with its header in one,
+   and its rest, when there is one, in a second. */
+#define MEMBER_FIRST 4096   /* bytes of the first read */
+#define MEMBER_MOST 0x10000 /* a bigger one is read in place */
+
+/* Load the member whose header is at 'offset'. 0: done, -1: an error, which
+   was said, -2: no member. */
+static int load_member(TCCState *s1, int fd, unsigned long offset)
+{
+    ArchiveHeader hdr;
+    ObjectFile f = { fd, offset + sizeof hdr, NULL };
+    unsigned char *data = tcc_malloc(MEMBER_FIRST);
+    long size;
+    int len, ret = -2;
+
+    lseek(fd, offset, SEEK_SET);
+    len = full_read(fd, data, MEMBER_FIRST);
+    if (len > 0)
+        memcpy(&hdr, data, len < (int)sizeof hdr ? len : sizeof hdr);
+    if (check_ar_header(&hdr, len) <= 0)
+        goto the_end;
+    if (s1->verbose == 2)
+        printf("   -> %s\n", hdr.ar_name);
+    size = strtol(hdr.ar_size, NULL, 0);
+    if (size > 0 && size <= MEMBER_MOST) {
+        long all = size + sizeof hdr;
+        if (all > len && len == MEMBER_FIRST) {
+            data = tcc_realloc(data, all);
+            if (full_read(fd, data + len, all - len) == all - len)
+                len = all;
+        }
+        if (all <= len)
+            f.mem = data + sizeof hdr;
+    }
+    if (!f.mem) {
+        long long rest = lseek(fd, 0, SEEK_END) - (long long)f.offset;
+        if (size <= 0 || size > rest)
+            size = rest;
+    }
+    ret = load_object(s1, &f, size);
+ the_end:
+    tcc_free(data);
+    return ret;
 }
 
 /* load only the objects which resolve undefined symbols */
 static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
 {
-    int i, bound, nsyms, sym_index, len, ret = -1;
+    int i, bound, nsyms, sym_index, err, ret = -1;
     unsigned long long off;
     uint8_t *data;
     const char *ar_names, *p;
     const uint8_t *ar_index;
     ElfW(Sym) *sym;
-    ArchiveHeader hdr;
 
     data = NULL;
     off = lseek(fd, 0, SEEK_CUR);
@@ -4509,16 +4581,13 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
                || ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
                 continue;
             off = get_be(ar_index + i * entrysize, entrysize);
-            len = read_ar_header(fd, off, &hdr);
-            if (len <= 0 || memcmp(hdr.ar_fmag, ARFMAG, 2)) {
+            err = load_member(s1, fd, off);
+            if (err == -2) {
         invalid:
                 tcc_error_noabort("invalid archive");
                 goto the_end;
             }
-            off += len;
-            if (s1->verbose == 2)
-                printf("   -> %s\n", hdr.ar_name);
-            if (tcc_load_object_file(s1, fd, off) < 0)
+            if (err)
                 goto the_end;
             /* not again and again a member that hasn't the symbol */
             sym = &((ElfW(Sym) *)s->data)[sym_index];
