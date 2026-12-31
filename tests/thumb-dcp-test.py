@@ -116,6 +116,7 @@ def trap(uc, number, _):
 
 uc.hook_add(UC_HOOK_INTR, trap)
 KEEP = [0x44440000 + i for i in range(8)]
+if "_GLOBAL_OFFSET_TABLE_" in names: KEEP[5] = names["_GLOBAL_OFFSET_TABLE_"]       # built with -mfdpic: r9 is the base of the data
 
 
 def call(name, a, b=0):

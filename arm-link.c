@@ -537,6 +537,8 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
             add32le(ptr, s1->got->sh_addr - addr);
             return;
         case R_ARM_GOTOFF:
+            if (s1->fdpic && sym->st_shndx == SHN_UNDEF)
+                tcc_error_noabort("the address of weak '%s' is taken as if it were defined", (char *) symtab_section->link->data + sym->st_name);
             add32le(ptr, val - s1->got->sh_addr);
             return;
         case R_ARM_GOT32:

@@ -188,6 +188,19 @@ ST_FUNC void gen_le32 (int i)
 
 ST_FUNC void gen_expr32(ExprValue *pe)
 {
+#ifdef TCC_TARGET_THUMB
+    /* "name(GOTOFF)": from r9, with -mfdpic */
+    if (pe->sym && !pe->pcrel && tok == '(') {
+        next();
+        if (tok < TOK_IDENT || strcmp(get_tok_str(tok, NULL), "GOTOFF"))
+            expect("GOTOFF");
+        next();
+        skip(')');
+        greloc(cur_text_section, pe->sym, ind, R_ARM_GOTOFF);
+        gen_le32(pe->v);
+        return;
+    }
+#endif
     if (pe->sym)
         greloc(cur_text_section, pe->sym, ind, pe->pcrel ? R_ARM_REL32 : R_ARM_ABS32);
     /* v is from the start of the section, the relocation from the word */

@@ -3648,6 +3648,7 @@ static void check_sides(TCCState *s1)
             case R_ARM_THM_MOVW_BREL:
             case R_ARM_THM_MOVW_BREL_NC:
             case R_ARM_THM_MOVT_BREL:
+            case R_ARM_GOTOFF:
                 if (!(to->sh_flags & SHF_WRITE))
                     tcc_error_noabort("%s+0x%x: '%s' isn't declared const here, and is code or a constant",
                         s->name, (int)rel->r_offset, name);
@@ -3655,7 +3656,6 @@ static void check_sides(TCCState *s1)
             case R_ARM_GOT32:
             case R_ARM_GOT_PREL:
             case R_ARM_GOTPC:
-            case R_ARM_GOTOFF:
                 tcc_error_noabort("%s+0x%x: this way to '%s' isn't one of -mfdpic", s->name, (int)rel->r_offset, name);
                 break;
             default:

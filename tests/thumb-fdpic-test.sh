@@ -24,6 +24,37 @@ int main(void)
     return 0;
 }
 C
+# assembly finds data by "name(GOTOFF)": large and small, and what it can't be is refused
+cat > goff.S <<'C'
+    .syntax unified
+#define AT(n) .align 2; w##n: .word n(GOTOFF); .global at_##n; .type at_##n, %function; at_##n: ldr r0, w##n; add r0, r9; bx lr
+    .bss
+    .align 2
+own: .space 4
+    .text
+AT(own)
+AT(small)
+AT(large)
+    .align 2
+wfar: .word large + 4000(GOTOFF)
+    .global at_far
+    .type at_far, %function
+at_far: ldr r0, wfar
+    add r0, r9
+    bx lr
+C
+cat > goffc.c <<'C'
+#include <stdio.h>
+int small = 5, large[3000] = { 7 }; int *at_own(void), *at_small(void), *at_large(void), *at_far(void);
+int main(void) { *at_own() += 3; ++*at_own(); printf("%d %d %d %d\n", *at_own(), at_small() == &small, at_large() == large, at_far() == large + 1000); return 0; }
+C
+$t -w -stack-size=65536 "$k/lib/sos.o" "$k/lib/note.o" goffc.c goff.S "$k/lib/libc.a" "$k/lib/thumb-libtcc1.a" -o goff || wrong "(GOTOFF): no program"
+for gap in 0 65536; do [ "$(GAP=$gap ${PYTHON:-python3} "$k/runelf.py" root goff 2>&1 | head -1)" = "4 1 1 1" ] || wrong "(GOTOFF), distance $gap"; done
+echo 'extern int main(void); extern int nobody __attribute__((weak)); int main(void) { return 0; }' > goffm.c
+for x in "x(GOT):GOTOFF" "fixed(GOTOFF):isn't declared const" "nobody(GOTOFF):as if it were defined"; do
+    printf '.text\n.weak nobody\nx: .word %s\n.section .rodata\nfixed: .word 1\n' "${x%%:*}" > goffb.S
+    if $t -w "$k/lib/sos.o" "$k/lib/note.o" goffm.c goffb.S "$k/lib/libc.a" "$k/lib/thumb-libtcc1.a" -o goffb > log 2>&1; then wrong "${x%%:*} is accepted"; elif ! grep -q "${x#*:}" log; then wrong "${x%%:*}: $(cat log)"; fi
+done
 seen=0
 for n in 4 8 12 16 20 24 28 32; do
     echo "const char pad[$n] = { 0 }; const int last[4] = { 1, 2, 3, 4 }; const int *const last_end = last + 4, *last_end2 = last + 4, *far_end = last + 90000;" > last.c

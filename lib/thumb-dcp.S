@@ -50,7 +50,7 @@
    That does no harm, as each begins with writing X and Y.
 
    Whoever switches between tasks saves the coprocessor's state, also in the
-   middle of these. r9 isn't used: it can be the base of the data. */
+   middle of these. r9 is the base of the data with -mfdpic, and else unused. */
 
     .syntax unified
     .arch armv8-m.main
@@ -69,10 +69,17 @@ usable:
 
 /* The only place that finds the word, for all of this file: WHERE before a
    function, and ADDRESS as its first instructions. */
+#ifdef __FDPIC__
+#define WHERE(n) .align 2; where##n: .word usable(GOTOFF)
+#define ADDRESS(r, n)              \
+    ldr r, where##n               ;\
+    add r, r9
+#else
 #define WHERE(n) .align 2; where##n: .word usable - . - 12
 #define ADDRESS(r, n)              \
     ldr r, where##n               ;\
     add r, pc /* 12 after the word */
+#endif
 
 /* void __thumb_has(unsigned): what the processor has that this program may use,
    for the start-up code to say. Bit 0: this coprocessor, with number 4. Without
