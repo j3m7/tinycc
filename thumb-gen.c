@@ -264,12 +264,12 @@ static int ot_if(uint32_t x)
     return 1;
 }
 
-/* a word of data in the code */
+/* a word in the code that an instruction takes the place of later */
 static void o32(uint32_t x)
 {
     if (nocode_wanted)
         return;
-    gen_map('d');
+    gen_map('t');
     write32le(code_room(4), x);
     ind += 4;
 }
