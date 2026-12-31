@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """object-check.py <tcc> <object or archive> [n [seed]]: damaged object files and archives. Changes a few bytes, mostly in the
 tables, and links. The compiler (best one built with -fsanitize=address) has to say an error or to make a file, not to crash.
-Prints and keeps (damaged-<i>.o) what doesn't."""
+Prints and keeps (damaged-<i>.o) what doesn't. If there is a file <object>.with, the damaged one is linked behind it too: for
+sections that both have."""
 import random, struct, subprocess, sys, os, tempfile
 tcc, path = sys.argv[1:3]
 n, seed = int(sys.argv[3]) if len(sys.argv) > 3 else 500, int(sys.argv[4]) if len(sys.argv) > 4 else 1
@@ -38,7 +39,8 @@ with tempfile.TemporaryDirectory() as d:
             else: del b[r.randrange(1, len(b)):]
             if len(b) != len(good): break
         f = f"{d}/x{os.path.splitext(path)[1]}"; open(f, "wb").write(b)
-        for args in ([tcc, "-nostdlib", "-o", d + "/out", f], [tcc, "-ar", "rcs", d + "/l.a", f]) if path.endswith(".o") else ([tcc, "-nostdlib", "-o", d + "/out", path + ".main.o", f],):
+        both = [[tcc, "-nostdlib", "-o", d + "/out", path + ".with", f]] if os.path.exists(path + ".with") else []
+        for args in (*both, [tcc, "-nostdlib", "-o", d + "/out", f], [tcc, "-ar", "rcs", d + "/l.a", f]) if path.endswith(".o") else ([tcc, "-nostdlib", "-o", d + "/out", path + ".main.o", f],):
             try: p = subprocess.run(args, capture_output=True, timeout=20, text=True, errors="replace", env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:allocator_may_return_null=1"})
             except subprocess.TimeoutExpired: p = None
             if p is None or p.returncode not in (0, 1, 2, -25) or "Sanitizer" in p.stderr or "runtime error" in p.stderr:
