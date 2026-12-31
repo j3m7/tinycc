@@ -4437,6 +4437,7 @@ static void struct_layout(CType *type, AttributeDef *ad)
     if (a < maxalign)
         a = maxalign;
     type->ref->r = a;
+    type->ref->a.align8 = maxalign >= 8;
     if (pragma_pack && pragma_pack < maxalign && 0 == pcc) {
         /* can happen if individual align for some member was given.  In
            this case MSVC ignores maxalign when aligning the size */
@@ -6075,6 +6076,15 @@ ST_FUNC void unary(void)
 	vpop();
 	break;
 #endif
+#endif
+
+#ifdef TCC_TARGET_THUMB
+    case TOK_builtin_va_arg_types: /* the alignment of an argument of this type */
+	parse_builtin_params(0, "t");
+	vpushi(arg_align(&vtop->type));
+	vswap();
+	vpop();
+	break;
 #endif
 
 #ifdef TCC_TARGET_ARM64

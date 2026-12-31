@@ -521,7 +521,7 @@ struct SymAttr {
     addrtaken   : 1,
     nodebug     : 1,
     typalign    : 1, /* 'aligned' is from the type's name: a typedef */
-    xxxx        : 1; /* not used */
+    align8      : 1; /* of a structure: a member is aligned to 8 or more */
 };
 
 /* function attributes or temporary attributes for parsing */
@@ -1548,6 +1548,9 @@ ST_FUNC Sym *get_sym_ref(CType *type, Section *sec, unsigned long offset, unsign
 #endif
 #if defined TCC_TARGET_X86_64 && !defined TCC_TARGET_PE
 ST_FUNC int classify_x86_64_va_arg(CType *ty);
+#endif
+#ifdef TCC_TARGET_THUMB
+ST_FUNC int arg_align(CType *type);
 #endif
 #ifdef CONFIG_TCC_BCHECK
 ST_FUNC void gbound_args(int nb_args);

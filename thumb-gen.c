@@ -594,12 +594,24 @@ ST_FUNC int gfunc_sret(CType *vt, int variadic, CType *ret, int *ret_align, int 
     return 0;
 }
 
-/* Size and alignment of an argument in words: a copy on the stack is aligned
-   to 4 or 8, whatever its type asks for. */
+/* The alignment of an argument in bytes, 4 or 8. It goes by the type's natural
+   alignment, which leaves out an 'aligned' of the whole type but not those of
+   a structure's members (AAPCS32 5.9 and 6.5, B.5 and C.3). */
+ST_FUNC int arg_align(CType *type)
+{
+    int bt = type->t & VT_BTYPE;
+    if (bt == VT_STRUCT)
+        return type->ref->a.align8 ? 8 : 4;
+    if (bt == VT_LLONG || bt == VT_DOUBLE || bt == VT_LDOUBLE)
+        return 8;
+    return 4;
+}
+
+/* Size and alignment of an argument in words */
 static int arg_words(CType *type, int *align)
 {
     int size = type_size(type, align);
-    *align = *align > 4 ? 2 : 1;
+    *align = arg_align(type) >> 2;
     return (size + 3) >> 2;
 }
 

@@ -217,7 +217,11 @@
 
 #elif defined __arm__
     typedef char *__builtin_va_list;
+#ifdef __thumb__
+    #define _tcc_alignof(type) __builtin_va_arg_types(type)
+#else
     #define _tcc_alignof(type) ((int)&((struct {char c;type x;} *)0)->x)
+#endif
     #define _tcc_align(addr,type) (((unsigned)addr + _tcc_alignof(type) - 1) \
                                   & ~(_tcc_alignof(type) - 1))
     #define __builtin_va_start(ap,last) (ap = ((char *)&(last)) + ((sizeof(last)+3)&~3))

@@ -12,6 +12,7 @@ const char *platform_macros[] = {
     "__x86_64__",           "TCC_TARGET_X86_64",
     "_WIN32",               "TCC_TARGET_PE",
     "__arm__",              "TCC_TARGET_ARM",
+    "__thumb__",            "TCC_TARGET_THUMB",
     "__ARM_EABI__",         "TCC_ARM_EABI",
     "__aarch64__",          "TCC_TARGET_ARM64",
     "__riscv",              "TCC_TARGET_RISCV64",
