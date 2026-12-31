@@ -1354,6 +1354,7 @@ PUB_FUNC int tcc_fclose(FILE *f);
 # define tcc_fopen fopen
 # define tcc_fclose fclose
 #endif
+PUB_FUNC int tcc_close_written(FILE *f);
 ST_FUNC DLLReference *tcc_add_dllref(TCCState *s1, const char *dllname, int level);
 ST_FUNC char *tcc_load_text(int fd);
 /* for #pragma once */

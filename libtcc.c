@@ -137,6 +137,14 @@ PUB_FUNC int tcc_fclose(FILE *f) {
     return fclose(f);
 }
 #endif
+
+/* Close a file that was written. Not 0 when something of it is missing, on a
+   full disk for instance: fclose() tells only of what it writes itself. */
+PUB_FUNC int tcc_close_written(FILE *f)
+{
+    int bad = ferror(f);
+    return fclose(f) || bad;
+}
 /********************************************************/
 
 PUB_FUNC void tcc_enter_state(TCCState *s1)

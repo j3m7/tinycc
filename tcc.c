@@ -408,7 +408,7 @@ redo:
             if (!s->just_deps)
                 ret = tcc_output_file(s, s->outfile);
             if (!ret && s->gen_deps)
-                gen_makedeps(s, s->outfile, s->deps_outfile);
+                ret = gen_makedeps(s, s->outfile, s->deps_outfile);
         }
     }
 
@@ -427,7 +427,14 @@ redo:
     tcc_delete(s);
     if (!done)
         goto redo;
-    if (ppfp)
-        tcc_fclose(ppfp);
+    if (ppfp) {
+        if (tcc_close_written(ppfp)) {
+            fprintf(stderr, "tcc: error: could not write the file of -o: %s\n", strerror(errno));
+            ret = 1;
+        }
+    } else if (fflush(stdout) || ferror(stdout)) {
+        fprintf(stderr, "tcc: error: could not write the output: %s\n", strerror(errno));
+        ret = 1;
+    }
     return ret;
 }

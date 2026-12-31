@@ -193,7 +193,14 @@ no_ar:
 			goto finish;
 		    }
 		    fwrite(buf, fsize, 1, fo);
-		    fclose(fo);
+		    if (tcc_close_written(fo)) {
+			fprintf(stderr, "tcc: ar: could not write %s: %s\n",
+				name, strerror(errno));
+			remove(name);
+			tcc_free(buf);
+			tcc_free(name);
+			goto finish;
+		    }
 		    /* ignore date/uid/gid/mode */
 		}
 		tcc_free(name);
@@ -381,6 +388,10 @@ finish:
         fwrite(lnames, lnsize, 1, fh);
     }
     // write objects
+    if (fflush(fo) || ferror(fo)) {
+        fprintf(stderr, "tcc: ar: could not write %s: %s\n", tfile, strerror(errno));
+        goto the_end;
+    }
     fseek(fo, 0, SEEK_END);
     fsize = ftell(fo);
     fseek(fo, 0, SEEK_SET);
@@ -395,8 +406,10 @@ the_end:
         tcc_free(anames);
     if (afpos)
         tcc_free(afpos);
-    if (fh)
-        fclose(fh);
+    if (fh && tcc_close_written(fh) && ret == 0) {
+        fprintf(stderr, "tcc: ar: could not write %s: %s\n", created_file, strerror(errno));
+        ret = 1;
+    }
     if (created_file && ret != 0)
         remove(created_file);
     if (fo)
@@ -712,7 +725,12 @@ ST_FUNC int gen_makedeps(TCCState *s1, const char *target, const char *filename)
     for (i = 0; i < num_targets; ++i)
         tcc_free(escaped_targets[i]);
     tcc_free(escaped_targets);
-    fclose(depout);
+    if (tcc_close_written(depout)) {
+        i = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
+        if (strcmp(filename, "-"))
+            remove(filename);
+        return i;
+    }
     return 0;
 }
 
