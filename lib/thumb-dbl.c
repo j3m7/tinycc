@@ -19,11 +19,13 @@
    lowest of them also stands for all that was lost below ("sticky"). */
 
 #ifdef __thumb__
-/* thumb-dcp.S has the functions of these names, and calls these */
+/* thumb-dcp.S and thumb-dint.S have the functions of these names, and call
+   these for some numbers */
 #define __aeabi_dadd __thumb_dadd
 #define __aeabi_dsub __thumb_dsub
 #define __aeabi_drsub __thumb_drsub
 #define __aeabi_dmul __thumb_dmul
+#define __aeabi_ddiv __thumb_ddiv
 #endif
 
 typedef unsigned int u32;
@@ -223,6 +225,7 @@ u64 __aeabi_ddiv(u64 a, u64 b)
 /******************************************************/
 /* Comparisons: 1 or 0, and 0 with a NaN */
 
+#ifndef __thumb__ /* thumb-dint.S */
 int __aeabi_dcmpun(u64 a, u64 b)
 {
     return (a & ~SIGN) > INF || (b & ~SIGN) > INF;
@@ -256,6 +259,7 @@ int __aeabi_dcmplt(u64 a, u64 b) { return less(a, b, 0); }
 int __aeabi_dcmple(u64 a, u64 b) { return less(a, b, 1); }
 int __aeabi_dcmpgt(u64 a, u64 b) { return less(b, a, 0); }
 int __aeabi_dcmpge(u64 a, u64 b) { return less(b, a, 1); }
+#endif
 
 /******************************************************/
 /* Conversions. One to an integer drops the fraction; what doesn't fit gives
@@ -269,6 +273,7 @@ u64 __aeabi_l2d(u64 x)
     return pack_any(sign, 1023 + 62, sign ? -x : x);
 }
 
+#ifndef __thumb__
 u64 __aeabi_ui2d(u32 x)
 {
     int n;
@@ -282,6 +287,7 @@ u64 __aeabi_i2d(int x)
 {
     return x < 0 ? __aeabi_ui2d(-(u32)x) | SIGN : __aeabi_ui2d(x);
 }
+#endif
 
 static u64 to_int(u64 x, u64 max)
 {
@@ -295,9 +301,12 @@ static u64 to_int(u64 x, u64 max)
     return m > max ? max : m;
 }
 
-u64 __aeabi_d2ulz(u64 x) { return HI(x) >> 31 ? 0 : to_int(x, ~0ull); }
-u32 __aeabi_d2uiz(u64 x) { return HI(x) >> 31 ? 0 : to_int(x, ~0u); }
 long long __aeabi_d2lz(u64 x) { return HI(x) >> 31 ? -to_int(x, SIGN) : to_int(x, SIGN - 1); }
+u64 __aeabi_d2ulz(u64 x) { return HI(x) >> 31 ? 0 : to_int(x, ~0ull); }
+#ifdef __thumb__
+u64 __aeabi_f2d(u32 x);
+#else
+u32 __aeabi_d2uiz(u64 x) { return HI(x) >> 31 ? 0 : to_int(x, ~0u); }
 int __aeabi_d2iz(u64 x) { return HI(x) >> 31 ? -(u32)to_int(x, 1u << 31) : to_int(x, ~0u >> 1); }
 
 u64 __aeabi_f2d(u32 x)
@@ -314,6 +323,7 @@ u64 __aeabi_f2d(u32 x)
     n = zeros(x) - 11; /* below the format's exponents, but not double's */
     return sign | (((u64)x << n) + ((u64)(1023 - 149 + 51 - n) << 52));
 }
+#endif
 
 /* the float from its parts: m has its highest one in bit 62 */
 static u32 pack_float(u32 sign, int e, u64 m)
@@ -332,6 +342,7 @@ static u32 pack_float(u32 sign, int e, u64 m)
     return sign | (r + ((u32)(e - 1) << 23));
 }
 
+#ifndef __thumb__
 u32 __aeabi_d2f(u64 x)
 {
     u32 sign = HI(x) & 1u << 31;
@@ -343,6 +354,7 @@ u32 __aeabi_d2f(u64 x)
         return sign;
     return pack_float(sign, e - 1023 + 127, ((x & (HIDDEN - 1)) | HIDDEN) << 10);
 }
+#endif
 
 u32 __aeabi_ul2f(u64 x)
 {
