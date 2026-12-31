@@ -282,6 +282,9 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
                 /* Relocation infos */
                 to_thumb = val & 1;
 #ifdef TCC_TARGET_THUMB
+                if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC && !(val & 1))
+                    tcc_error_noabort("'%s' is ARM code, which this processor"
+                        " hasn't", (char *)symtab_section->link->data + sym->st_name);
                 to_thumb = 1; /* there is nothing else */
 #endif
                 plt = s1->plt;

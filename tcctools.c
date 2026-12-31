@@ -84,7 +84,7 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     char *file, *name;
     int ret = 2;
     const char *ops_conflict = "habdiopN";  // unsupported but destructive if ignored.
-    int extract = 0, refused = 0;
+    int extract = 0, refused = 0, members = 0;
     long left;
     int table = 0;
     int verbose = 0;
@@ -308,6 +308,7 @@ finish:
         tcc_free(buf);
         i_obj++;
         fpos += (fsize + sizeof(arhdro));
+        members = 1;
         if (fpos & 1)
             fputc(0, fo), ++fpos;
     }
@@ -318,7 +319,7 @@ finish:
     // write header
     fwrite(ARMAG, 8, 1, fh);
     // create an empty archive
-    if (!funccnt) {
+    if (!members) {
         ret = 0;
         goto the_end;
     }

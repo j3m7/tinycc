@@ -977,6 +977,10 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         output_type |= TCC_OUTPUT_DYN;
 #endif
 #ifdef TCC_TARGET_THUMB
+    if (output_type == TCC_OUTPUT_DLL) { /* its code to call by would be ARM's */
+        TCCState *s1 = s;
+        return tcc_error_noabort("-shared isn't supported for this target");
+    }
     /* our programs, unless they get a fixed address by -static */
     if (output_type == TCC_OUTPUT_EXE && !s->static_link)
         s->static_link = s->static_pie = 1;

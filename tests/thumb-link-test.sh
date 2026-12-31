@@ -29,7 +29,26 @@ yes "the heap's size" -heap-size=0x5000 a.c
 [ "$(od -An -tx4 -j$((0x$(od -An -tx4 -j$((52+32*3+4)) -N4 p | tr -d ' ')+20)) -N4 p | tr -d ' ')" = 00005000 ] || { echo "WRONG: the heap's size isn't in the note"; bad=1; }
 no "a bad size" "invalid size" -heap-size=5k a.c
 sed -i '/note/,$d' start.S; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c
+# what the system would refuse is refused here
+printf '.text\n.global _start\n.type _start, %%function\n_start: b .\n' > start.S
+echo 'char a[0x60000000], b[0x60000000], c[0x40000000];' > big.c; no "3.5 GB in a file" "too large" big.c
+for n in 1 2 3; do echo "char big$n[0x55555558];" > big$n.c; done; no "and in three" "too large" big1.c big2.c big3.c
+printf '.section .rwx,"awx",%%progbits\n.word 1\n' > wx.S; no "code that can be written" "can be written" wx.S
+echo 'int al __attribute__((aligned(8)));' > al.c; printf '.data\n.p2align 13\n.word 1\n' > al13.S; no "an alignment of 8192" "4096 is" al.c al13.S
+printf '.text\n.global _start\n_start: b .\n' > start2.S; if $t -B"$b" -nostdlib -o p start2.S > log 2>&1 || ! grep -q "is no function" log; then echo "WRONG: a start that is no function: $(cat log)"; bad=1; fi
+no "a shared library" "isn.t supported" -shared a.c
+# names wanted weakly
+echo 'int opt(void) __attribute__((weak)); int has(void) { return opt != 0; }' > wk.c; echo 'int opt(void) { return 1; }' > opt.c; echo 'int opt(void); int uses(void) { return opt(); }' > st.c
+$t -B"$b" -c opt.c && $t -ar rcs opt.a opt.o
+size() { $t -B"$b" -nostdlib -o p start.S "$@" > log 2>&1 && grep -c opt p; }
+[ "$(size -g wk.c opt.a)" = "$(size -g wk.c)" ] || { echo "WRONG: a weak name takes a member out of an archive"; bad=1; }
+no "a name wanted by one file, and weakly by the next" "unresolved reference to 'opt'" st.c wk.c; no "in the other order" "unresolved reference to 'opt'" wk.c st.c
+yes "with the archive" st.c wk.c opt.a; yes "in the other order" wk.c st.c opt.a
+# a named section, first without values
+echo '__attribute__((section(".mine"))) int z1;' > z1.c; echo '__attribute__((section(".mine"))) int z2 = 5;' > z2.c; $t -B"$b" -c z1.c; $t -B"$b" -c z2.c
+yes "a section without and with values" z1.o z2.o; yes "in the other order" z2.o z1.o
 # archives
+echo 'static int only;' > only.c; $t -B"$b" -c only.c; $t -ar rcs only.a only.o; [ "$($t -ar t only.a)" = only.o ] || { echo "WRONG: a member without global names is lost"; bad=1; }
 python3 - <<'P'
 import struct
 def ar(name, *members):

@@ -348,6 +348,12 @@ ST_FUNC size_t section_add(Section *sec, addr_t size, int align)
 
     offset = (sec->data_offset + align - 1) & -align;
     offset1 = offset + size;
+    if (PTR_SIZE == 4 && sec->sh_type == SHT_NOBITS
+        && (size > 0x7fffffff || offset > 0x7fffffff - size)) {
+        TCCState *s1 = sec->s1;
+        tcc_error_noabort("section '%s' is too large", sec->name);
+        return offset;
+    }
     if (sec->sh_type != SHT_NOBITS && offset1 > sec->data_allocated)
         section_realloc(sec, offset1);
     sec->data_offset = offset1;
@@ -1016,6 +1022,8 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
             }
         } else {
             esym->st_other = other;
+            if (shndx == SHN_UNDEF && ELFW(ST_BIND)(esym->st_info) != STB_WEAK)
+                sym_bind = STB_GLOBAL; /* wanted, and not only if it's there */
         do_patch:
             esym->st_info = ELFW(ST_INFO)(sym_bind, sym_type);
             esym->st_shndx = shndx;
@@ -3513,6 +3521,7 @@ static void pie_fill_relocs(TCCState *s1, Section *dyn)
 
 static int elf_output_pie(TCCState *s1, const char *filename)
 {
+    unsigned long long total = 0;
     int i, count, ret = -1, *sec_order = NULL;
     struct dyn_inf dyninf = {0};
     Section *s, *dynrel, *dynamic;
@@ -3567,10 +3576,31 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     dyninf.dynamic = dynamic;
 
     set_sec_sizes(s1);
+    /* what the system would refuse */
+    for (i = 1; i < s1->nb_sections; i++) {
+        Section *s = s1->sections[i];
+        if (!(s->sh_flags & SHF_ALLOC) || !s->sh_size)
+            continue;
+        total += (unsigned long long)s->sh_size + s->sh_addralign;
+        if ((s->sh_flags & SHF_WRITE) && (s->sh_flags & SHF_EXECINSTR))
+            tcc_error_noabort("section '%s' is code and can be written", s->name);
+        if (s->sh_addralign > 4096)
+            tcc_error_noabort("section '%s' wants an alignment of %d, 4096 is"
+                " the most", s->name, (int)s->sh_addralign);
+    }
+    if (total >= 0x4000000) /* more than any board has; and no sum below wraps */
+        tcc_error_noabort("the program is too large: %llu bytes", total);
+    i = find_elf_sym(symtab_section, s1->elf_entryname ? s1->elf_entryname : "_start");
+    sym = (ElfW(Sym) *)symtab_section->data + i;
+    if (i && sym->st_shndx != SHN_UNDEF && !(sym->st_value & 1))
+        tcc_error_noabort("'%s' is no function: the program can't start there",
+            (char *)symtab_section->link->data + sym->st_name);
+    if (s1->nb_errors)
+        goto the_end;
     alloc_sec_names(s1, 0);
     sec_order = tcc_malloc(sizeof(int) * 2 * s1->nb_sections);
     layout_sections(s1, sec_order, &dyninf);
-    if (dyninf.end >= 0x4000000) { /* more than any board has */
+    if (dyninf.end >= 0x4000000) {
         tcc_error_noabort("the program is too large: %u bytes", (unsigned)dyninf.end);
         goto the_end;
     }
@@ -3937,9 +3967,16 @@ PUB_FUNC int tcc_object_check(ElfW(Ehdr) *h, ElfW(Shdr) *shdr, unsigned long lon
         if (sh->sh_offset > size || sh->sh_size > size - sh->sh_offset)
             return 0;
         if (sh->sh_type == SHT_SYMTAB
-            && (sh->sh_size % sizeof(ElfW(Sym))
+            && (sh->sh_size % sizeof(ElfW(Sym)) || !sh->sh_size
                 || shdr[sh->sh_link].sh_type != SHT_STRTAB))
             return 0;
+        if ((sh->sh_type == SHT_REL || sh->sh_type == SHT_RELA)
+            && sh->sh_size && sh->sh_info < n) {
+            int type = shdr[sh->sh_info].sh_type; /* what has no bytes there */
+            if (type == SHT_NOBITS || type == SHT_SYMTAB || type == SHT_STRTAB
+                || type == SHT_REL || type == SHT_RELA)
+                return 0;
+        }
         if (sh->sh_type == SHT_RELX
             && (sh->sh_size % sizeof(ElfW_Rel) || sh->sh_info >= n
                 || shdr[sh->sh_link].sh_type != SHT_SYMTAB
@@ -4044,6 +4081,13 @@ invalid:
 	    continue;
 	  sh = &shdr[sh->sh_info];
 	}
+        if (sh->sh_type == (SHT_RELX == SHT_REL ? SHT_RELA : SHT_REL)
+            && sh->sh_size && sh->sh_info < ehdr.e_shnum
+            && (shdr[sh->sh_info].sh_flags & SHF_ALLOC)) {
+            tcc_error_noabort("the relocations in '%s' are of a kind that"
+                " isn't supported", strsec + sh->sh_name);
+            goto the_end;
+        }
         /* ignore sections types we do not handle (plus relocs to those) */
         sh_name = strsec + sh->sh_name;
         if (0 == strncmp(sh_name, ".debug_", 7)
@@ -4085,6 +4129,12 @@ invalid:
             s = s1->sections[j];
             if (strcmp(s->name, sh_name))
                 continue;
+            if (sh->sh_type == SHT_PROGBITS && s->sh_type == SHT_NOBITS
+                && s != bss_section) {
+                /* a section of a program's own, until now without values */
+                s->sh_type = SHT_PROGBITS;
+                section_realloc(s, s->data_offset);
+            }
             if (sh->sh_type != s->sh_type
                 && strcmp (s->name, ".eh_frame")
                 /* some crt1.o seem to have two ".note.GNU-stack" (SHT_NOTE & SHT_PROGBITS) */
@@ -4195,9 +4245,14 @@ invalid:
         if (sym->st_name > strtab_size
             || (sym->st_shndx >= ehdr.e_shnum && sym->st_shndx != SHN_ABS
                 && sym->st_shndx != SHN_COMMON)) {
+        invalid_sym:
             tcc_error_noabort("invalid symbol %d in object file", i);
             goto the_end;
         }
+        if (sym->st_shndx == SHN_COMMON /* the value is the alignment */
+            && (!sym->st_value || (sym->st_value & (sym->st_value - 1))
+                || sym->st_value > 0x10000))
+            goto invalid_sym;
         if (sym->st_shndx != SHN_UNDEF &&
             sym->st_shndx < SHN_LORESERVE) {
             sm = &sm_table[sym->st_shndx];
@@ -4390,7 +4445,9 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
             if (!sym_index)
                 continue;
             sym = &((ElfW(Sym) *)s->data)[sym_index];
-            if(sym->st_shndx != SHN_UNDEF)
+            /* (a weak name takes nothing out of an archive: gABI, STB_WEAK) */
+            if(sym->st_shndx != SHN_UNDEF
+               || ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
                 continue;
             off = get_be(ar_index + i * entrysize, entrysize);
             len = read_ar_header(fd, off, &hdr);

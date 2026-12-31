@@ -5425,6 +5425,9 @@ static CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
 	    parse_attribute(ad);
 	    break;
         }
+        /* the alignment in a typedef is that of what is pointed to */
+        if (ad->a.typalign)
+            ad->a.aligned = ad->a.typalign = 0;
         mk_pointer(type);
         type->t |= qualifiers;
 	if (ret == type)
