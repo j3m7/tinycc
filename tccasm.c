@@ -579,7 +579,8 @@ static void asm_parse_directive(TCCState *s1, int global)
             }
             sec->data_offset = ind;
             ptr = section_ptr_add(sec, size);
-            memset(ptr, v, size);
+            if (size)
+                memset(ptr, v, size);
         }
         ind += size;
         break;
