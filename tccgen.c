@@ -3294,6 +3294,21 @@ static void gen_cast_s(int t)
     gen_cast(&type);
 }
 
+/* The value on the stack was read from a bit-field of type 't', which its type
+   doesn't tell any more: it gets the declared type where that is narrower than
+   int, as sizeof shows it, and int where the bit-field is; each use makes both
+   an int as it would the bit-field (C11 6.3.1.1p2) */
+static void promote_bf(int t)
+{
+    int bt = t & VT_BTYPE;
+    if (!(t & VT_BITFIELD) || bt == VT_LLONG || BIT_SIZE(t) == 32)
+        return;
+    if (bt == VT_BYTE || bt == VT_SHORT || bt == VT_BOOL)
+        vtop->type.t = t & (VT_BTYPE | VT_UNSIGNED | VT_DEFSIGN);
+    else
+        vtop->type.t = VT_INT;
+}
+
 /* A value that isn't used: a volatile object is still read, which is a side
    effect (C11 5.1.2.3p2) */
 static void read_volatile(void)
@@ -3301,8 +3316,11 @@ static void read_volatile(void)
     int bt = vtop->type.t & VT_BTYPE;
     if ((vtop->r & VT_LVAL) && (vtop->type.t & VT_VOLATILE)
         && !(vtop->type.t & VT_ARRAY)
-        && bt != VT_STRUCT && bt != VT_FUNC && bt != VT_VOID)
-        gv(RC_TYPE(vtop->type.t));
+        && bt != VT_STRUCT && bt != VT_FUNC && bt != VT_VOID) {
+        int t = vtop->type.t;
+        gv(RC_TYPE(t));
+        promote_bf(t);
+    }
 }
 
 static void vpop_unused(void)
@@ -3965,16 +3983,6 @@ ST_FUNC void vstore(void)
         vswap();
         vtop--; /* NOT vpop() because on x86 it would flush the fp stack */
     }
-}
-
-/* The value on the stack was read from a bit-field of type 't': it is promoted
-   to int as the bit-field itself would be (C11 6.3.1.1p2), which its type
-   doesn't tell any more */
-static void promote_bf(int t)
-{
-    if ((t & VT_BITFIELD) && (t & VT_BTYPE) != VT_LLONG
-        && BIT_SIZE(t) < 32)
-        vtop->type.t = VT_INT;
 }
 
 /* post defines POST/PRE add. c is the token ++ or -- */
@@ -6876,8 +6884,10 @@ static void expr_cond(void)
             /* needed to avoid having different registers saved in
                each branch */
             save_regs(1);
+            t1 = vtop->type.t;
             gv_dup();
             tt = gvtst(0, 0);
+            promote_bf(t1);
         }
 
         if (c == 0)
@@ -7031,7 +7041,7 @@ ST_FUNC void gexpr(void)
         convert_parameter_type(&vtop->type);
 
         /* make builtin_constant_p((1,2)) return 0 (like on gcc) */
-        if ((vtop->r & VT_VALMASK) == VT_CONST && nocode_wanted && !CONST_WANTED)
+        if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && nocode_wanted && !CONST_WANTED)
             if (vtop->type.t != VT_VOID && (vtop->type.t & VT_BTYPE) != VT_STRUCT)
                 gv(RC_TYPE(vtop->type.t));
     }
