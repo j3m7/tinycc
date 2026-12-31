@@ -354,6 +354,35 @@ static void vmem(int load, int dbl, int d, int rn, int off)
     ot(t2_vmem(load, dbl, r, T2_LR, 0));
 }
 
+/* The FPU loads and stores at multiples of 4 only. A member of a packed
+   structure goes through a core register, which can be anywhere. */
+static void vmem_unaligned(int load, int dbl, int d, int rn, int off)
+{
+    int i, t = rn == T2_LR ? IP : T2_LR;
+
+    if (t == IP) /* may have a value in it */
+        ot(t2_mem_wb(T2_STR, 1, IP, T2_SP, -4));
+    if (t2_mem_imm(T2_LDR, 0, rn, off) == T2_NO || t2_mem_imm(T2_LDR, 0, rn, off + 4) == T2_NO) {
+        if (rn != T2_LR) {
+            add_const(T2_LR, rn, off);
+            vmem_unaligned(load, dbl, d, T2_LR, 0);
+            return;
+        }
+        add_const(rn, rn, off), off = 0;
+    }
+    for (i = 0; i <= dbl; i++) {
+        if (load) {
+            ot(t2_mem_imm(T2_LDR, t, rn, off + 4 * i));
+            ot(t2_vmov_core(0, d * 2 + i, t));
+        } else {
+            ot(t2_vmov_core(1, d * 2 + i, t));
+            ot(t2_mem_imm(T2_STR, t, rn, off + 4 * i));
+        }
+    }
+    if (t == IP)
+        ot(t2_mem_wb(T2_LDR, 0, IP, T2_SP, 4));
+}
+
 static void vmov(int dbl, int d, int m)
 {
     if (d == m)
@@ -479,7 +508,8 @@ void load(int r, SValue *sv)
         load_int(intr(r), sv);
     else if (sv->r & VT_LVAL) {
         base = lval_base(sv, &off);
-        vmem(1, is_dbl(sv->type.t), vfpr(r), base, off);
+        (sv->r & VT_UNALIGNED ? vmem_unaligned : vmem)
+            (1, is_dbl(sv->type.t), vfpr(r), base, off);
     } else if (v < VT_CONST)
         vmov(is_dbl(sv->type.t), vfpr(r), vfpr(v));
     else
@@ -497,7 +527,8 @@ void store(int r, SValue *sv)
         store_int(intr(r), sv);
     else {
         base = lval_base(sv, &off);
-        vmem(0, is_dbl(sv->type.t), vfpr(r), base, off);
+        (sv->r & VT_UNALIGNED ? vmem_unaligned : vmem)
+            (0, is_dbl(sv->type.t), vfpr(r), base, off);
     }
 }
 
