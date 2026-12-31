@@ -3063,7 +3063,12 @@ static int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
             (t2 & (VT_BTYPE | VT_UNSIGNED)) == (VT_LLONG | VT_UNSIGNED))
           type.t |= VT_UNSIGNED;
     } else {
-        /* integer operations */
+        /* integer operations. A bit-field that fits an int is one, also when
+           it was declared as a long (C11 6.3.1.1p2) */
+        if ((t1 & VT_BITFIELD) && BIT_SIZE(t1) < 32)
+            t1 &= ~VT_LONG;
+        if ((t2 & VT_BITFIELD) && BIT_SIZE(t2) < 32)
+            t2 &= ~VT_LONG;
         type.t = VT_INT | (VT_LONG & (t1 | t2));
         /* convert to unsigned if it does not fit in an integer */
         if (((t1 & (VT_BTYPE | VT_UNSIGNED)) == (VT_INT | VT_UNSIGNED)

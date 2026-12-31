@@ -339,8 +339,9 @@ redo:
         } else if (s->output_type == TCC_OUTPUT_PREPROCESS) {
             if (s->outfile && 0!=strcmp("-",s->outfile)) {
                 ppfp = tcc_fopen(s->outfile, "wb");
-                ppname = tcc_strdup(s->outfile);
-                if (!ppfp)
+                if (ppfp)
+                    ppname = tcc_strdup(s->outfile);
+                else
                     tcc_error_noabort("could not write '%s'", s->outfile);
             }
         } else if (s->output_type == TCC_OUTPUT_OBJ && !s->option_r) {
