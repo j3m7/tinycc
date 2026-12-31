@@ -264,12 +264,13 @@ static int ot_if(uint32_t x)
     return 1;
 }
 
-/* a word in the code that an instruction takes the place of later */
-static void o32(uint32_t x)
+/* a word in the code: data ('d'), or in the place of an instruction that is
+   made later ('t') */
+static void o32(int kind, uint32_t x)
 {
     if (nocode_wanted)
         return;
-    gen_map('t');
+    gen_map(kind);
     write32le(code_room(4), x);
     ind += 4;
 }
@@ -335,7 +336,7 @@ static void sym_addr(int rd, Sym *sym, int c)
         ot(t2_ldr_pc(rd, 4));
         ot(t2_b(0, 4));
         greloc(cur_text_section, sym, ind, R_ARM_GOT_PREL);
-        o32(-8);
+        o32('d', -8);
         ot(t2_add_pc(rd));
         ot(t2_mem_imm(T2_LDR, rd, rd, 0));
         add_const(rd, rd, c);
@@ -963,7 +964,7 @@ static int gjmp_link(int cond, int t)
         return t;
     if (t & ~0x1ffffffe)
         tcc_error("compiler error! jump list");
-    o32((uint32_t)cond << 28 | t >> 1);
+    o32('t', (uint32_t)cond << 28 | t >> 1);
     return r;
 }
 

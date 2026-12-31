@@ -26,7 +26,8 @@ fi
 printf '.text\n nop\n.word 5\n b x\n beq x\nx: nop\n.data\n.word 1\n' > "$out/map.s"
 echo 'int f(int a) { while (a) if (a & 1) a--; else a -= 2; return a; }' > "$out/map2.c"
 "$tcc" -c "$out/map.s" -o "$out/map.o" && "$tcc" -c "$out/map2.c" -o "$out/map2.o" || bad=1
-for f in "map.o t d t" "map2.o t"; do
+echo "extern int w __attribute__((weak)); int f(void) { return w; }" > "$out/map3.c"; "$tcc" -c "$out/map3.c" -o "$out/map3.o"
+for f in "map.o t d t" "map2.o t" "map3.o t d t"; do
     set -- $f
     have=$("${READELF:-arm-none-eabi-readelf}" -sW "$out/$1" | sed -n 's/.* \$\([td]\)$/\1/p' | tr '\n' ' ')
     [ "$have" = "$(shift; echo "$*") " ] || { echo "marks in $1: $have"; bad=1; }
