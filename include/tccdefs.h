@@ -60,6 +60,12 @@
 #if defined _WIN32
     #define __WCHAR_TYPE__ unsigned short
     #define __WINT_TYPE__ unsigned short
+#elif defined __arm__
+    /* "The preferred type of wchar_t is unsigned int" (AAPCS32) */
+    #define __WCHAR_TYPE__ unsigned int
+    #define __WCHAR_MAX__ 0xffffffffU
+    #define __WCHAR_MIN__ 0U
+    #define __WINT_TYPE__ unsigned int
 #elif defined __linux__
     #define __WCHAR_TYPE__ int
     #define __WINT_TYPE__ unsigned int

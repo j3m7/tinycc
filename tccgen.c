@@ -5762,6 +5762,9 @@ ST_FUNC void unary(void)
 #ifdef TCC_TARGET_PE
         t = VT_SHORT|VT_UNSIGNED;
         goto push_tokc;
+#elif defined TCC_TARGET_ARM
+        t = VT_INT|VT_UNSIGNED;
+        goto push_tokc;
 #endif
     case TOK_CINT:
     case TOK_CCHAR: 
@@ -5814,6 +5817,8 @@ ST_FUNC void unary(void)
     case TOK_LSTR:
 #ifdef TCC_TARGET_PE
         t = VT_SHORT | VT_UNSIGNED;
+#elif defined TCC_TARGET_ARM
+        t = VT_INT | VT_UNSIGNED;
 #else
         t = VT_INT;
 #endif

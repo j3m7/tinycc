@@ -46,8 +46,14 @@ static int plus1(int x) { return x + 1; }
 static int bigframe(int n) { char a[5000]; int z[3000]; a[4999] = n; z[2999] = n * 2; a[0] = 1; z[0] = 2; return a[4999] + z[2999] + a[0] + z[0]; }
 static int weak_there(void) { extern int not_there(int) __attribute__((weak)); return not_there != 0; }
 
+/* "The preferred type of wchar_t is unsigned int" (AAPCS32, "Arithmetic Types"): the typedef, a character and a string agree */
+#define UINT(x) _Generic((x), unsigned int: 1, default: 0)
+static wchar_t ws[] = L"a\xfffffff0";
+
 int main(void)
 {
+    OK("wchar_t", UINT(ws[0]) && UINT(L'a') && UINT(*L"a") && (wchar_t)-1 > 0 && L'\xffffffff' > 0 && ws[1] == 0xfffffff0u && sizeof ws == 12);
+    OK("WCHAR_MAX", WCHAR_MAX == (wchar_t)-1 && WCHAR_MIN == 0);
     struct b1 a = f1(); struct b2 b = f2(); struct b3 c = f3(); struct h1 h = fh(); volatile int v = 5; int (*volatile fp)(int) = plus1; int i; uint64_t s;
     OK("1 byte", a.c[0] == 2 && f1().c[0] == 2); OK("2 bytes", b.c[0] == 3 && b.c[1] == 4);
     OK("3 bytes", c.c[0] == 5 && c.c[1] == 6 && c.c[2] == 7 && f3().c[2] == 7); OK("short and char", h.h == -2 && h.c == 3);
