@@ -559,10 +559,12 @@ Set the current version for a dynamic library.
 @subheading Tool Modes
 
 @table @option
-@item tcc -ar [crstvx] lib [files]
-Create a static library archive.  TCC can function as an @command{ar}
+@item tcc -ar [cqrstvx] lib [files]
+Create a static library archive, or put files into the one that is there: a
+file takes the place of the member of its name (not with @code{q}), the other
+members stay.  TCC can function as an @command{ar}
 replacement without requiring an external archiver tool.  The
-@code{[abdiopN]} keys are not supported.
+@code{[abdimopN]} keys are not supported.
 
 @item tcc -impdef lib.dll [-v] [-o lib.def] (Windows only)
 Create a @file{.def} definition file from a DLL.
