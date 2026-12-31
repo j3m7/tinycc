@@ -67,6 +67,7 @@ ST_DATA int nocode_wanted; /* no code generation wanted */
 #define CONST_WANTED_MASK 0x0FFF0000
 #define CONST_WANTED  (nocode_wanted & CONST_WANTED_MASK)
 
+static int stmt_expr_base; /* the place on vstack of the value of the innermost statement expression */
 ST_DATA int global_expr;  /* true if compound literals must be allocated globally (used during initializers parsing */
 ST_DATA CType func_vt; /* current function return type (used by return instruction) */
 ST_DATA int func_var; /* true if current function is variadic (used by return instruction) */
@@ -3296,7 +3297,7 @@ static void read_volatile(void)
     if ((vtop->r & VT_LVAL) && (vtop->type.t & VT_VOLATILE)
         && !(vtop->type.t & VT_ARRAY)
         && bt != VT_STRUCT && bt != VT_FUNC && bt != VT_VOID)
-        gv(is_float(vtop->type.t) ? RC_FLOAT : RC_INT);
+        gv(RC_TYPE(vtop->type.t));
 }
 
 static void vpop_unused(void)
@@ -5872,6 +5873,7 @@ ST_FUNC void unary(void)
             }
         } else if (tok == '{') {
 	    int saved_nocode_wanted = nocode_wanted;
+	    int saved_base = stmt_expr_base;
             if (CONST_WANTED && !NOEVAL_WANTED)
                 expect("constant");
             if (0 == local_scope)
@@ -5885,7 +5887,9 @@ ST_FUNC void unary(void)
 	       or loop heads) can be disabled again after the end of it. */
             /* default return value is (void) */
             vpushi(0), vtop->type.t = VT_VOID;
+            stmt_expr_base = vtop - vstack;
             block(STMT_EXPR);
+            stmt_expr_base = saved_base;
             /* If the statement expr can be entered, then we retain the current
                nocode_wanted state (from e.g. a 'return 0;' in the stmt-expr).
                If it can't be entered then the state is that from before the
@@ -6524,7 +6528,15 @@ special_math_val:
 
             next();
             vcheck_cmp(); /* the generators don't like VT_CMP on vtop */
-            gfunc_call(nb_args);
+            {
+                Sym *fs = (vtop[-nb_args].r & VT_SYM) ? vtop[-nb_args].sym : NULL;
+                gfunc_call(nb_args);
+                /* its memory lives as long as the array of variable length
+                   around it: labels keep it */
+                if (cur_scope && cur_scope->vla.loc && fs
+                    && (fs->v == TOK_alloca || fs->asm_label == TOK_alloca))
+                    gen_vla_sp_save(cur_scope->vla.loc);
+            }
 
             if (ret_nregs < 0) {
                 vsetc(&ret.type, ret.r, &ret.c);
@@ -7229,11 +7241,13 @@ static int vla_outermost(void)
 /* ------------------------------------------------------------------------- */
 /* __attribute__((cleanup(fn))) */
 
-/* protect symbol lvalues from further modification  */
+/* Protect symbol lvalues from further modification: the value of the statement
+   expression or of the return, but not what waits outside of the statement
+   expression, as the left side of an assignment does. */
 static void save_lvalues(void)
 {
     SValue *sv = vtop;
-    while (sv >= vstack) {
+    while (sv >= vstack + stmt_expr_base) {
         if (sv->sym && (sv->r & VT_LVAL)) {
             int align, size = type_size(&sv->type, &align);
             int r2, l = get_temp_local_var(size, align, &r2);
@@ -7295,7 +7309,10 @@ static void save_value(void)
         || bt == VT_VOID || bt == VT_FUNC)
         return;
     if (bt != VT_STRUCT) {
-        gv(RC_TYPE(vtop->type.t));
+        int t = vtop->type.t;
+        gv(RC_TYPE(t));
+        if ((t & VT_BITFIELD) && BIT_SIZE(t) < 32)
+            vtop->type.t = VT_INT; /* as a bit-field would be promoted */
         return;
     }
     size = type_size(&vtop->type, &align);
@@ -7319,14 +7336,21 @@ static void block_leave(struct scope *o)
     int jmp = 0;
     Sym *g, *cls, **pg;
     for (pg = &pending_gotos; (g = *pg) != cur_scope->gotos;) {
-        if (g->cleanup_label->r & LABEL_FORWARD) {
+        if (g->cleanup_label->r == LABEL_FORWARD) {
             Sym *pcl = g->next;
             /* not the variables that were declared behind the goto */
             for (cls = cur_scope->cl.s; cls && (cls->v & ~SYM_FIELD) > g->c;)
                 cls = cls->next;
             if (g->c > o->cl.n || (g->type.t && !o->vla.loc)) {
-                if (!jmp)
+                if (!jmp) {
+                    /* The way without a goto jumps over what comes now: all
+                       values are in memory before, so that nothing here
+                       moves them. */
+                    vcheck_cmp();
+                    save_lvalues();
+                    save_regs(0);
                     jmp = gjmp(0);
+                }
                 gsym(pcl->jnext);
                 if (g->c > o->cl.n) {
                     try_call_cleanup(cls, o->cl.s);
@@ -7776,8 +7800,8 @@ again:
 		    for (pcl = s->next; pcl; pcl = pcl->prev)
 		      gsym(pcl->jnext);
 		    sym_pop(&s->next, NULL, 0);
-		} else
-		  gsym(s->jnext);
+		}
+		gsym(s->jnext); /* those that leave no such scope */
             } else {
                 s = label_push(&global_label_stack, t, LABEL_DEFINED);
             }
@@ -8840,7 +8864,8 @@ static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r,
             if (cur_scope->prev && cur_scope->prev->vla.num) {
                 cur_scope->vla.locorig = cur_scope->prev->vla.loc;
             } else {
-                gen_vla_sp_save(loc -= PTR_SIZE);
+                loc = (loc - PTR_SIZE) & -PTR_SIZE;
+                gen_vla_sp_save(loc);
                 cur_scope->vla.locorig = loc;
             }
         }
@@ -8853,7 +8878,10 @@ static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r,
         gen_vla_result(addr), addr = (loc -= PTR_SIZE);
 #endif
         gen_vla_sp_save(addr);
-        cur_scope->vla.loc = addr;
+        /* the stack pointer for labels: the same, until alloca() is called */
+        loc = (loc - PTR_SIZE) & -PTR_SIZE;
+        gen_vla_sp_save(loc);
+        cur_scope->vla.loc = loc;
         cur_scope->vla.num++;
     } else if (has_init) {
  do_init:
@@ -8948,6 +8976,7 @@ static void gen_function(Sym *sym)
 
     cur_scope = root_scope = &f;
     nocode_wanted = 0;
+    stmt_expr_base = 0;
 
     ind = cur_text_section->data_offset;
     if (sym->a.aligned) {
