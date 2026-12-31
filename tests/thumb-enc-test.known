@@ -1,0 +1,21 @@
+# What the GNU assembler takes and ../thumb-enc.c refuses, as patterns for a whole line.
+
+# It turns the constant and the instruction over: and #-2 is bic #1, add #-2 is sub #2.
+(and|bic|orr|adc|sbc|add|sub|cmn|cmp)s?\.w .*, #4294967294
+orns? .*, #4294967294
+
+# It takes addw and subw, which don't set the flags; here that is a function of its own.
+(add|sub)\.w .*, #(257|511)
+
+# ARMv8-M manual: unpredictable when both registers are the same.
+ldrd (r[0-9]+|lr), \1, \[.*
+
+# ARMv8-M manual: unpredictable when the result goes to the register of the value or the address.
+strex (r[0-9]+|lr), \1, \[.*
+strex (r[0-9]+|lr), (r[0-9]+|lr), \[\1, .*
+
+# ARMv8-M manual: unpredictable with sp, or when both halves go to one register.
+vmov (r[0-9]+|lr|sp), \1, d[0-9]+
+vmov (sp, (r[0-9]+|lr)|(r[0-9]+|lr), sp), d[0-9]+
+vmov d[0-9]+, (sp, (r[0-9]+|lr|sp)|(r[0-9]+|lr), sp)
+vmov (s[0-9]+, sp|sp, s[0-9]+)
