@@ -8381,6 +8381,21 @@ static void decl_initializer(init_params *p, CType *type, unsigned long c, int f
    are parsed. If 'v' is zero, then a reference to the new object
    is put in the value stack. If 'has_init' is 2, a special parsing
    is done to handle string constants. */
+#ifdef TCC_TARGET_THUMB
+static int has_pointer(CType *type)
+{
+    Sym *f;
+
+    while ((type->t & (VT_BTYPE|VT_ARRAY)) == (VT_PTR|VT_ARRAY))
+        type = &type->ref->type;
+    if ((type->t & VT_BTYPE) == VT_STRUCT)
+        for (f = type->ref->next; f; f = f->next)
+            if (has_pointer(&f->type))
+                return 1;
+    return (type->t & VT_BTYPE) == VT_PTR;
+}
+#endif
+
 static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, 
                                    int has_init, int v, int scope)
 {
@@ -8552,6 +8567,11 @@ static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r,
                 sec->sh_type = has_init ? SHT_PROGBITS : SHT_NOBITS;
             } else if (is_const) {
 		sec = rodata_section;
+#ifdef TCC_TARGET_THUMB
+                /* constants with addresses change when the program is loaded */
+                if (has_init && has_pointer(type))
+                    sec = find_section(tcc_state, ".data.rel.ro");
+#endif
             } else if (has_init) {
 		sec = data_section;
                 /*if (g_debug & 4)

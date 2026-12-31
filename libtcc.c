@@ -976,6 +976,11 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
     if (output_type == TCC_OUTPUT_EXE)
         output_type |= TCC_OUTPUT_DYN;
 #endif
+#ifdef TCC_TARGET_THUMB
+    /* our programs, unless they get a fixed address by -static */
+    if (output_type == TCC_OUTPUT_EXE && !s->static_link)
+        s->static_link = s->static_pie = 1;
+#endif
     s->output_type = output_type;
 
     if (!s->nostdinc) {
@@ -1101,7 +1106,9 @@ static int tcc_add_binary(TCCState *s1, int flags, const char *filename, int fd)
             else
                 ret = FILE_NOT_RECOGNIZED;
 #endif
-        } else
+        } else if (s1->static_pie)
+            ret = FILE_NOT_RECOGNIZED;
+        else
             ret = tcc_load_dll(s1, fd, filename, (flags & AFF_REFERENCED_DLL) != 0);
         break;
 
@@ -1580,6 +1587,8 @@ enum {
     TCC_OPTION_dumpversion,
     TCC_OPTION_d,
     TCC_OPTION_static,
+    TCC_OPTION_stack_size,
+    TCC_OPTION_heap_size,
     TCC_OPTION_std,
     TCC_OPTION_shared,
     TCC_OPTION_soname,
@@ -1662,6 +1671,10 @@ static const TCCOption tcc_options[] = {
     { "dumpversion", TCC_OPTION_dumpversion, 0},
     { "d", TCC_OPTION_d, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "static", TCC_OPTION_static, 0 },
+#ifdef TCC_TARGET_THUMB
+    { "stack-size=", TCC_OPTION_stack_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
+    { "heap-size=", TCC_OPTION_heap_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
+#endif
     { "std", TCC_OPTION_std, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "shared", TCC_OPTION_shared, 0 },
     { "soname", TCC_OPTION_soname, TCC_OPTION_HAS_ARG },
@@ -2007,6 +2020,17 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
         case TCC_OPTION_static:
             s->static_link = 1;
             break;
+        case TCC_OPTION_stack_size:
+        case TCC_OPTION_heap_size:
+            {
+                char *e;
+                unsigned long long n = strtoull(optarg, &e, 0);
+                if (!isnum(*optarg) || *e || n > 0x7fffffff)
+                    return tcc_error_noabort("invalid size '%s'", optarg);
+                *(popt->index == TCC_OPTION_stack_size
+                    ? &s->stack_size : &s->heap_size) = n;
+            }
+            break;
         case TCC_OPTION_std:
             if (strcmp(optarg, "=c11") == 0 || strcmp(optarg, "=gnu11") == 0)
                 s->cversion = 201112;
@@ -2065,6 +2089,13 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             break;
 #ifdef TCC_TARGET_ARM
         case TCC_OPTION_mfloat_abi:
+            if (*optarg == '=')
+                ++optarg;
+#ifdef TCC_TARGET_THUMB
+            if (!strcmp(optarg, "softfp"))
+                continue; /* the only one */
+            return tcc_error_noabort("unsupported float abi '%s'", optarg);
+#endif
             /* tcc doesn't support soft float yet */
             if (!strcmp(optarg, "softfp")) {
                 s->float_abi = ARM_SOFTFP_FLOAT;
@@ -2075,6 +2106,11 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             continue;
 #endif
         case TCC_OPTION_m:
+#ifdef TCC_TARGET_THUMB
+            if (!strcmp(optarg, "thumb") || !strcmp(optarg, "cpu=cortex-m33")
+                || !strcmp(optarg, "fpu=fpv5-sp-d16"))
+                continue; /* what we make anyway */
+#endif
             if (set_flag(s, options_m, optarg) < 0) {
                 if (x = atoi(optarg), x != 32 && x != 64)
                     goto unsupported_option;

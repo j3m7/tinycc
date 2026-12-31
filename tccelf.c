@@ -45,6 +45,11 @@ struct sym_version {
 #define dt_verdefnum        s1->dt_verdefnum
 #define verdef_section      s1->verdef_section
 
+/* the note of a program for SOS */
+#define SOS_NOTE ".note.sos"
+#define SOS_NOTE_SIZE 28
+#define SOS_NOTE_HEAP 20
+
 /* special flag to indicate that the section should not be linked to the other ones */
 #define SHF_PRIVATE 0x80000000
 /* section is dynsymtab_section */
@@ -55,7 +60,11 @@ struct sym_version {
 static const char rdata[] = ".rdata";
 #else
 #define shf_RELRO SHF_ALLOC /* eventually made SHF_WRITE in sort_sections() */
+# ifdef TCC_TARGET_THUMB
+static const char rdata[] = ".rodata"; /* has no addresses, see .data.rel.ro */
+# else
 static const char rdata[] = ".data.ro";
+# endif
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -386,7 +395,9 @@ ST_FUNC Section *find_section(TCCState *s1, const char *name)
     if (sec)
         return sec;
     /* sections are created as PROGBITS */
-    return new_section(s1, name, SHT_PROGBITS, SHF_ALLOC);
+    return new_section(s1, name, strncmp(name, ".note.", 6)
+                                 || !strcmp(name, ".note.GNU-stack")
+                                 ? SHT_PROGBITS : SHT_NOTE, SHF_ALLOC);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1435,7 +1446,7 @@ ST_FUNC void relocate_sections(TCCState *s1)
 
     for (i = 1; i < s1->nb_sections; ++i) {
         sr = s1->sections[i];
-        if (sr->sh_type != SHT_RELX)
+        if (sr->sh_type != SHT_RELX || !sr->sh_info)
             continue;
         s = s1->sections[sr->sh_info];
 #ifndef TCC_TARGET_MACHO
@@ -1717,6 +1728,8 @@ redo:
 	       probably created by tcc_add_symbol, and thus on 64-bit
 	       targets might be too far from application code.  */
             if (gotplt_entry == AUTO_GOTPLT_ENTRY) {
+                if (s1->static_pie) /* all is in the file */
+                    continue;
                 if (sym->st_shndx == SHN_UNDEF) {
                     ElfW(Sym) *esym;
 		    int dynindex;
@@ -2062,7 +2075,9 @@ ST_FUNC void tccelf_add_crtbegin(TCCState *s1)
 #else
     if (s1->output_type != TCC_OUTPUT_DLL)
         tcc_add_crt(s1, "crt1.o");
+# ifndef TCC_TARGET_THUMB /* has one file only */
     tcc_add_crt(s1, "crti.o");
+# endif
 #endif
 }
 
@@ -2084,7 +2099,7 @@ ST_FUNC void tccelf_add_crtend(TCCState *s1)
         tcc_add_crt(s1, "crtend_so.o");
     else
         tcc_add_crt(s1, "crtend_android.o");
-#else
+#elif !defined TCC_TARGET_THUMB
     tcc_add_crt(s1, "crtn.o");
 #endif
 }
@@ -2559,6 +2574,7 @@ struct dyn_inf {
     };
 
     ElfW(Phdr) *phdr;
+    addr_t end; /* of the last section in memory */
     int phnum;
     int shnum;
     int tls;
@@ -2633,7 +2649,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
             k = 0x45; /* +1 for data.ro */
         /* <-- */
         } else if (s->sh_type == SHT_NOTE) {
-            k = 0x08, d->notes = 1;
+            k = 0x08;
+            if (!s1->static_pie || !strcmp(s->name, SOS_NOTE))
+                d->notes = 1;
         } else if (s->sh_type == SHT_NOBITS) {
             k = 0x70; /* bss */
         } else if (s == d->interp) {
@@ -2646,7 +2664,7 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
         if (s->sh_num <= bss_section->sh_num && !s1->static_link)
             ++k;
         /* make RELRO section writable */
-        if ((k & 0xfff0) == 0x140)
+        if ((k & 0xfff0) == 0x140 && !s1->static_pie)
             k += 0x100, s->sh_flags |= SHF_WRITE;
         /* sort by insert */
         for (n = i; n > 1 && k < (f = sec_cls[n - 1]); --n)
@@ -2676,6 +2694,11 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
                 f |= SHF_EXECINSTR;
             k = 0; /* no relro */
 #endif
+            if (s1->static_pie) {
+                /* two segments: what is only read, and what is written */
+                if (!(f & SHF_WRITE))
+                    f |= SHF_EXECINSTR;
+            } else
             if ((k & 0xfff0) == 0x240) /* RELRO sections */
                 d->relro = 1, f |= SHFX_RELRO;
             /* start new header when flags changed, but avoid zero memsz */
@@ -2747,6 +2770,8 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
         d->ehfr = phnum++;
     if (d->relro)
         d->relro = phnum++;
+    if (s1->static_pie) /* our stack is never executable */
+        stack_flags = SHF_ALLOC;
     if (stack_flags)
         execstack = phnum++;
     d->phnum = phnum;
@@ -2755,15 +2780,26 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     file_offset = 0;
     if (s1->output_format == TCC_OUTPUT_FORMAT_ELF) {
         file_offset = (sizeof(ElfW(Ehdr)) + phnum * sizeof(ElfW(Phdr)) + 3) & -4;
-        file_offset += d->shnum * sizeof (ElfW(Shdr));
+        if (!s1->static_pie) /* there they are last, and not in memory */
+            file_offset += d->shnum * sizeof (ElfW(Shdr));
     }
 
     s_align = ELF_PAGE_SIZE;
+#ifdef TCC_TARGET_THUMB
+    if (s1->static_pie) {
+        s_align = 32; /* regions of the memory protection */
+        for (i = 1; i < s1->nb_sections; i++) {
+            s = s1->sections[i];
+            if ((s->sh_flags & SHF_ALLOC) && s->sh_size && s->sh_addralign > s_align)
+                s_align = s->sh_addralign;
+        }
+    }
+#endif
     if (s1->section_align)
         s_align = s1->section_align;
 
     addr = ELF_START_ADDR;
-    if (s1->output_type & TCC_OUTPUT_DYN)
+    if ((s1->output_type & TCC_OUTPUT_DYN) || s1->static_pie)
         addr = 0;
 
     if (s1->has_text_addr) {
@@ -2853,7 +2889,8 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
             s1->tls_start = ph2->p_vaddr;
             s1->tls_end = s1->tls_start + ph2->p_memsz + (-ph2->p_memsz & (ph2->p_align - 1));
         }
-        if (s->sh_type == SHT_NOTE) {
+        if (s->sh_type == SHT_NOTE
+            && (!s1->static_pie || !strcmp(s->name, SOS_NOTE))) {
             update_phdr(&d->phdr[d->notes], PT_NOTE, s, addr, file_offset);
         }
     }
@@ -2869,7 +2906,9 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
         ph = fill_phdr(&d->phdr[execstack], PT_GNU_STACK, NULL);
         ph->p_flags = PF_R | PF_W | (stack_flags & SHF_EXECINSTR ? PF_X : 0);
         ph->p_align = 16;
+        ph->p_memsz = s1->stack_size;
     }
+    d->end = addr;
     if (phfill) {
         ph = &d->phdr[0];
         ph->p_offset = sizeof(ElfW(Ehdr));
@@ -2999,6 +3038,40 @@ static void update_reloc_sections(TCCState *s1, struct dyn_inf *dyninf)
 }
 #endif /* ndef ELF_OBJ_ONLY */
 
+/* output section headers */
+static int output_shdrs(TCCState *s1, FILE *f, int offset, int shoff)
+{
+    int i;
+    Section *s;
+    ElfW(Shdr) shdr, *sh;
+
+    while (offset < shoff) {
+        fputc(0, f);
+        offset++;
+    }
+
+    for(i = 0; i < s1->nb_sections; i++) {
+        sh = &shdr;
+        memset(sh, 0, sizeof(ElfW(Shdr)));
+        if (i) {
+            s = s1->sections[i];
+            sh->sh_name = s->sh_name;
+            sh->sh_type = s->sh_type;
+            sh->sh_flags = s->sh_flags;
+            sh->sh_entsize = s->sh_entsize;
+            sh->sh_info = s->sh_info;
+            if (s->link)
+                sh->sh_link = s->link->sh_num;
+            sh->sh_addralign = s->sh_addralign;
+            sh->sh_addr = s->sh_addr;
+            sh->sh_offset = s->sh_offset;
+            sh->sh_size = s->sh_size;
+        }
+        offset += fwrite(sh, 1, sizeof(ElfW(Shdr)), f);
+    }
+    return offset;
+}
+
 /* Create an ELF file on disk.
    This function handle ELF specific layout requirements */
 static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
@@ -3006,7 +3079,6 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
     int i, shnum, offset, size, file_type;
     Section *s;
     ElfW(Ehdr) ehdr;
-    ElfW(Shdr) shdr, *sh;
 
     file_type = s1->output_type;
     shnum = s1->nb_sections;
@@ -3047,7 +3119,7 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
     if (file_type == TCC_OUTPUT_OBJ) {
         ehdr.e_type = ET_REL;
     } else {
-        if (file_type & TCC_OUTPUT_DYN)
+        if ((file_type & TCC_OUTPUT_DYN) || s1->static_pie)
             ehdr.e_type = ET_DYN;
         else
             ehdr.e_type = ET_EXEC;
@@ -3066,6 +3138,13 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
     ehdr.e_machine = EM_TCC_TARGET;
     ehdr.e_version = EV_CURRENT;
     ehdr.e_shoff = (sizeof(ElfW(Ehdr)) + phnum * sizeof(ElfW(Phdr)) + 3) & -4;
+    if (s1->static_pie) {
+        for (i = 1; i < shnum; i++) {
+            s = s1->sections[i];
+            if (s->sh_type != SHT_NOBITS && s->sh_offset + s->sh_size > ehdr.e_shoff)
+                ehdr.e_shoff = (s->sh_offset + s->sh_size + 3) & -4;
+        }
+    }
     ehdr.e_ehsize = sizeof(ElfW(Ehdr));
     ehdr.e_shentsize = sizeof(ElfW(Shdr));
     ehdr.e_shnum = shnum;
@@ -3075,31 +3154,8 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
     if (phdr)
         offset += fwrite(phdr, 1, phnum * sizeof(ElfW(Phdr)), f);
 
-    /* output section headers */
-    while (offset < ehdr.e_shoff) {
-        fputc(0, f);
-        offset++;
-    }
-
-    for(i = 0; i < shnum; i++) {
-        sh = &shdr;
-        memset(sh, 0, sizeof(ElfW(Shdr)));
-        if (i) {
-            s = s1->sections[i];
-            sh->sh_name = s->sh_name;
-            sh->sh_type = s->sh_type;
-            sh->sh_flags = s->sh_flags;
-            sh->sh_entsize = s->sh_entsize;
-            sh->sh_info = s->sh_info;
-            if (s->link)
-                sh->sh_link = s->link->sh_num;
-            sh->sh_addralign = s->sh_addralign;
-            sh->sh_addr = s->sh_addr;
-            sh->sh_offset = s->sh_offset;
-            sh->sh_size = s->sh_size;
-        }
-        offset += fwrite(sh, 1, sizeof(ElfW(Shdr)), f);
-    }
+    if (!s1->static_pie)
+        offset = output_shdrs(s1, f, offset, ehdr.e_shoff);
 
     /* output sections */
     for(i = 1; i < s1->nb_sections; i++) {
@@ -3114,6 +3170,8 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
                 offset += fwrite(s->data, 1, size, f);
         }
     }
+    if (s1->static_pie)
+        output_shdrs(s1, f, offset, ehdr.e_shoff);
     return 0;
 }
 
@@ -3213,6 +3271,27 @@ static void reorder_sections(TCCState *s1, int *sec_order)
 static void create_arm_attribute_section(TCCState *s1)
 {
    // Needed for DLL support.
+#ifdef TCC_TARGET_THUMB
+    static const unsigned char arm_attr[] = {
+        0x41,                            // 'A'
+        0x31, 0x00, 0x00, 0x00,          // size 0x31
+        'a', 'e', 'a', 'b', 'i', 0x00,   // "aeabi"
+        0x01, 0x27, 0x00, 0x00, 0x00,    // 'File Attributes', size 0x27
+        0x05, '8', '-', 'M', '.', 'M', 'A', 'I', 'N', 0x00, // 'CPU_name'
+        0x06, 0x11,                      // 'CPU_arch', 'v8-M.mainline'
+        0x07, 0x4d,                      // 'CPU_arch_profile', 'M'
+        0x09, 0x03,                      // 'THUMB_ISA_use', 'as the CPU'
+        0x0a, 0x08,                      // 'FP_arch', 'FPv5, 16 registers'
+        0x12, 0x04,                      // 'ABI_PCS_wchar_t', 4
+        0x14, 0x01,                      // 'ABI_FP_denormal', 'Needed'
+        0x17, 0x03,                      // 'ABI_FP_number_model', 'IEEE 754'
+        0x18, 0x01,                      // 'ABI_align_needed', '8-byte'
+        0x19, 0x01,                      // 'ABI_align_preserved', '8-byte, except leaf SP'
+        0x1a, 0x02,                      // 'ABI_enum_size', 'int'
+        0x1b, 0x01,                      // 'ABI_HardFP_use', 'SP only'
+        0x22, 0x01                       // 'CPU_unaligned_access', 'v6'
+    };
+#else
     static const unsigned char arm_attr[] = {
         0x41,                            // 'A'
         0x2c, 0x00, 0x00, 0x00,          // size 0x2c
@@ -3237,15 +3316,18 @@ static void create_arm_attribute_section(TCCState *s1)
         0x1c, 0x01,                      // 'ABI_VFP_args', 'VFP registers'
         0x22, 0x01                       // 'CPU_unaligned_access', 'v6'
     };
+#endif
     Section *attr = new_section(s1, ".ARM.attributes", SHT_ARM_ATTRIBUTES, 0);
     unsigned char *ptr = section_ptr_add(attr, sizeof(arm_attr));
     attr->sh_addralign = 1;
     memcpy(ptr, arm_attr, sizeof(arm_attr));
+#ifndef TCC_TARGET_THUMB /* passes floats in core registers always */
     if (s1->float_abi != ARM_HARD_FLOAT) {
         ptr[26] = 0x00; // 'FP_arch', 'No'
         ptr[41] = 0x1e; // 'ABI_optimization_goals'
         ptr[42] = 0x06; // 'Aggressive Debug'
     }
+#endif
 }
 #endif
 
@@ -3332,7 +3414,185 @@ static Section *create_bsd_note_section(TCCState *s1,
 
 static void alloc_sec_names(TCCState *s1, int is_obj);
 
-/* Output an elf, coff or binary file */
+#ifdef TCC_TARGET_THUMB
+/* Programs that lie anywhere in memory and need no other file: ET_DYN without
+   interpreter and symbols, in two segments. In the first one is all that is
+   only read, the relocations too. The second one starts in an own unit of the
+   memory protection. The loader adds the program's address to the words that
+   .rel.dyn names (R_ARM_RELATIVE only), all in the second one. */
+
+/* Has the loader to add to this word? */
+static int pie_reloc(TCCState *s1, ElfW_Rel *rel)
+{
+    int type = ELFW(R_TYPE)(rel->r_info);
+    ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + ELFW(R_SYM)(rel->r_info);
+
+    /* weak symbols that nobody defines are 0, everywhere */
+    return (type == R_DATA_PTR || type == R_ARM_TARGET1 || type == R_GLOB_DAT)
+        && sym->st_shndx != SHN_UNDEF && sym->st_shndx != SHN_ABS;
+}
+
+/* Count these words and make the sections that have any writable. */
+static int pie_count_relocs(TCCState *s1)
+{
+    int i, n, count = 0;
+    Section *s, *sr;
+    ElfW_Rel *rel;
+
+    for (i = 1; i < s1->nb_sections; i++) {
+        sr = s1->sections[i];
+        if (sr->sh_type != SHT_RELX || !sr->sh_info)
+            continue;
+        s = s1->sections[sr->sh_info];
+        if (!(s->sh_flags & SHF_ALLOC) || s->sh_type == SHT_NOBITS)
+            continue;
+        n = 0;
+        for_each_elem(sr, 0, rel, ElfW_Rel) {
+            ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + ELFW(R_SYM)(rel->r_info);
+            int type = ELFW(R_TYPE)(rel->r_info), bad = 0;
+
+            switch (type) {
+            case R_ARM_MOVW_ABS_NC:
+            case R_ARM_MOVT_ABS:
+            case R_ARM_THM_MOVW_ABS_NC:
+            case R_ARM_THM_MOVT_ABS:
+                bad = sym->st_shndx != SHN_UNDEF && sym->st_shndx != SHN_ABS;
+                break;
+            default:
+                /* the distance to a fixed address isn't known */
+                bad = sym->st_shndx == SHN_ABS && type != R_DATA_PTR
+                    && type != R_ARM_TARGET1 && type != R_GLOB_DAT
+                    && type != R_ARM_NONE && type != R_ARM_V4BX
+                    && type != R_ARM_GOT_PREL && type != R_ARM_GOT32;
+                break;
+            }
+            if (pie_reloc(s1, rel))
+                ++n, bad = s->sh_flags & SHF_EXECINSTR;
+            if (bad)
+                return tcc_error_noabort("%s+0x%x: '%s' can't be used here in a program"
+                    " that lies anywhere in memory", s->name, (int)rel->r_offset,
+                    (char *)symtab_section->link->data + sym->st_name);
+        }
+        if (n)
+            s->sh_flags |= SHF_WRITE;
+        count += n;
+    }
+    return count;
+}
+
+static void pie_fill_relocs(TCCState *s1, Section *dyn)
+{
+    int i;
+    Section *s, *sr;
+    ElfW_Rel *rel, *out = (ElfW_Rel *)dyn->data;
+
+    for (i = 1; i < s1->nb_sections; i++) {
+        sr = s1->sections[i];
+        if (sr->sh_type != SHT_RELX || !sr->sh_info)
+            continue;
+        s = s1->sections[sr->sh_info];
+        if (!(s->sh_flags & SHF_ALLOC) || s->sh_type == SHT_NOBITS)
+            continue;
+        for_each_elem(sr, 0, rel, ElfW_Rel)
+            if (pie_reloc(s1, rel)) {
+                out->r_offset = s->sh_addr + rel->r_offset;
+                out->r_info = ELFW(R_INFO)(0, R_RELATIVE);
+                ++out;
+            }
+    }
+}
+
+static int elf_output_pie(TCCState *s1, const char *filename)
+{
+    int i, count, ret = -1, *sec_order = NULL;
+    struct dyn_inf dyninf = {0};
+    Section *s, *dynrel, *dynamic;
+    ElfW(Sym) *sym;
+
+    create_arm_attribute_section(s1);
+    tcc_add_runtime(s1);
+    resolve_common_syms(s1);
+    build_got_entries(s1, 0);
+    if (s1->nb_errors)
+        goto the_end;
+
+    s = have_section(s1, SOS_NOTE);
+    if (s && s->data_offset != SOS_NOTE_SIZE) {
+        tcc_error_noabort("%s has not %d bytes", SOS_NOTE, SOS_NOTE_SIZE);
+        goto the_end;
+    }
+    if (s && s->sh_addralign < 4)
+        s->sh_addralign = 4;
+    if (s1->heap_size) {
+        if (!s) {
+            tcc_error_noabort("no %s for the option -heap-size", SOS_NOTE);
+            goto the_end;
+        }
+        write32le(s->data + SOS_NOTE_HEAP, s1->heap_size);
+    }
+
+    for (i = 1; i < s1->nb_sections; i++) {
+        s = s1->sections[i];
+        if (!(s->sh_flags & SHF_ALLOC))
+            continue;
+        if (s->sh_flags & SHF_TLS) {
+            tcc_error_noabort("section '%s': no thread-local storage", s->name);
+            goto the_end;
+        }
+        if (s->sh_type == SHT_NOBITS) /* what isn't in the file is written */
+            s->sh_flags = SHF_ALLOC | SHF_WRITE;
+    }
+    count = pie_count_relocs(s1);
+    if (count < 0)
+        goto the_end;
+    dynrel = new_section(s1, ".rel.dyn", SHT_RELX, SHF_ALLOC);
+    dynrel->sh_entsize = sizeof(ElfW_Rel);
+    section_ptr_add(dynrel, count * sizeof(ElfW_Rel));
+    dynamic = new_section(s1, ".dynamic", SHT_DYNAMIC, SHF_ALLOC);
+    dynamic->sh_entsize = sizeof(ElfW(Dyn));
+    section_ptr_add(dynamic, 4 * sizeof(ElfW(Dyn)));
+    dyninf.dynamic = dynamic;
+
+    set_sec_sizes(s1);
+    alloc_sec_names(s1, 0);
+    sec_order = tcc_malloc(sizeof(int) * 2 * s1->nb_sections);
+    layout_sections(s1, sec_order, &dyninf);
+    if (dyninf.end >= 0x4000000) { /* more than any board has */
+        tcc_error_noabort("the program is too large: %u bytes", (unsigned)dyninf.end);
+        goto the_end;
+    }
+
+    /* these two are after all sections without data, not only .bss */
+    for (i = 0; i < 2; i++) {
+        int n = find_elf_sym(symtab_section, "_end" + i);
+        sym = (ElfW(Sym) *)symtab_section->data + n;
+        if (n && get_sym_attr(s1, n, 0) && get_sym_attr(s1, n, 0)->linker_sym)
+            sym->st_value = dyninf.end - bss_section->sh_addr;
+    }
+    relocate_syms(s1, s1->symtab, 0);
+    if (s1->nb_errors)
+        goto the_end;
+    relocate_sections(s1);
+    if (s1->got)
+        fill_got(s1);
+    if (s1->nb_errors)
+        goto the_end;
+    pie_fill_relocs(s1, dynrel);
+    dynamic->data_offset = 0;
+    put_dt(dynamic, DT_REL, dynrel->sh_addr);
+    put_dt(dynamic, DT_RELSZ, dynrel->sh_size);
+    put_dt(dynamic, DT_RELENT, sizeof(ElfW_Rel));
+    put_dt(dynamic, DT_NULL, 0);
+
+    reorder_sections(s1, sec_order);
+    ret = tcc_write_elf_file(s1, filename, dyninf.phnum, dyninf.phdr);
+ the_end:
+    tcc_free(sec_order);
+    tcc_free(dyninf.phdr);
+    return ret;
+}
+#endif
+
 /* XXX: suppress unneeded sections */
 static int elf_output_file(TCCState *s1, const char *filename)
 {
@@ -3573,6 +3833,10 @@ LIBTCCAPI int tcc_output_file(TCCState *s, const char *filename)
 #elif defined TCC_TARGET_MACHO
     return macho_output_file(s, filename);
 #else
+#ifdef TCC_TARGET_THUMB
+    if (s->static_pie)
+        return elf_output_pie(s, filename);
+#endif
     return elf_output_file(s, filename);
 #endif
 }
@@ -4086,7 +4350,10 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
     data[size] = 0; /* ends the last name */
     if (full_read(fd, data, size) != size)
         goto invalid;
-    nsyms = get_be(data, entrysize);
+    off = get_be(data, entrysize);
+    if (off > (size - entrysize) / (entrysize + 1)) /* a name has 1 byte at least */
+        goto invalid;
+    nsyms = off;
     ar_index = data + entrysize;
     ar_names = (char *) ar_index + nsyms * entrysize;
 
