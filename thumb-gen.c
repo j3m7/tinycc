@@ -90,6 +90,13 @@ enum {
 /* pointer size, in bytes */
 #define PTR_SIZE 4
 
+/* Structures up to this size are copied in place, larger ones by memmove().
+   Up to 16 bytes that is no longer than the call. With 32 this compiler gets
+   0.2% larger and needs 11% fewer instructions; more than 32 brought nothing. */
+#define TCC_TARGET_NATIVE_STRUCT_COPY
+#define STRUCT_COPY_MAX 32
+ST_FUNC void gen_struct_copy(int size);
+
 /* long double size and alignment, in bytes */
 #define LDOUBLE_SIZE  8
 #define LDOUBLE_ALIGN 8
@@ -651,6 +658,65 @@ void store(int r, SValue *sv)
         store_int(intr(r), sv);
     else
         vmem_sv(0, r, sv);
+}
+
+/* Is the address on top of the stack one in the frame, from where 'size' bytes
+   can be reached? Such a one needs no register. */
+static int in_frame(int size)
+{
+    int off = vtop->c.i + FP_TO;
+    return (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_LOCAL
+        && t2_mem_imm(T2_LDR, 0, FP, off) != T2_NO
+        && t2_mem_imm(T2_LDR, 0, FP, off + size) != T2_NO;
+}
+
+/* Copies a structure; the stack has the address of the destination and, on top,
+   that of the source, and loses both. Each byte is read and written once, in
+   order: source and destination are apart or the same (C11 6.5.16.1p3). Neither
+   is known to be at a multiple of 4, since a pointer may lead into a packed
+   structure: so there is only LDR and STR here, which can go anywhere, no LDRD
+   and no LDM. */
+ST_FUNC void gen_struct_copy(int size)
+{
+    int from, to, t, n, i, from_off = 0, to_off = 0, from_frame, to_frame;
+    SValue *p;
+
+    from_frame = in_frame(size);
+    vswap();
+    to_frame = in_frame(size);
+    vswap();
+    if (!from_frame && !to_frame)
+        gv2(RC_INT, RC_INT);
+    else if (!from_frame)
+        gv(RC_INT);
+    else if (!to_frame) {
+        vswap();
+        gv(RC_INT);
+        vswap();
+    }
+    if (from_frame)
+        from = FP, from_off = vtop->c.i + FP_TO;
+    else
+        from = intr(vtop->r);
+    if (to_frame)
+        to = FP, to_off = vtop[-1].c.i + FP_TO;
+    else
+        to = intr(vtop[-1].r);
+    /* a free register, or lr: none has to be put aside for this */
+    for (t = TREG_R0; t <= TREG_R12; t++) {
+        for (p = vstack; p <= vtop && (p->r & VT_VALMASK) != t && p->r2 != t; p++)
+            ;
+        if (p > vtop)
+            break;
+    }
+    t = t > TREG_R12 ? T2_LR : intr(t);
+    for (i = 0; i < size; i += n) {
+        n = size - i >= 4 ? 4 : size - i >= 2 ? 2 : 1;
+        ot(t2_mem_imm(n == 4 ? T2_LDR : n == 2 ? T2_LDRH : T2_LDRB, t, from, from_off + i));
+        ot(t2_mem_imm(n == 4 ? T2_STR : n == 2 ? T2_STRH : T2_STRB, t, to, to_off + i));
+    }
+    vpop();
+    vpop();
 }
 
 static void gadd_sp(int val)

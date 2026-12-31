@@ -3851,6 +3851,9 @@ ST_FUNC void vstore(void)
 #ifdef CONFIG_TCC_BCHECK
             && !tcc_state->do_bounds_check
 #endif
+#ifdef STRUCT_COPY_MAX
+            && size <= STRUCT_COPY_MAX
+#endif
             ) {
             gen_struct_copy(size);
         } else
