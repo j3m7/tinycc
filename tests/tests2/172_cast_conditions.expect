@@ -1,0 +1,300 @@
+!(unsigned)(a > b): int 4 1 1 1 -9 -2
+!!(unsigned)(a > b): int 4 0 1 1 -10 -1
+!(unsigned)(a && b): int 4 0 1 1 -10 -1
+!(unsigned)(a || z): int 4 0 1 1 -10 -1
+!(unsigned)!a: int 4 1 1 1 -9 -2
+a && (unsigned)(a > b): int 4 0 1 1 -10 -1
+z || (unsigned)(a < b): int 4 1 1 1 -9 -2
+1 && (unsigned)(a > b): int 4 0 1 1 -10 -1
+0 || (unsigned)(a && b): int 4 1 1 1 -9 -2
+a && b && (unsigned)(l > 3): int 4 1 1 1 -9 -2
+!(a && (unsigned)(a > b)): int 4 1 1 1 -9 -2
+(unsigned)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(unsigned)(a > b)): int 4 1 1 1 -9 -2
+(a, !(unsigned)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (unsigned)(a > b) : (unsigned)(a < b)): int 4 0 1 1 -10 -1
+({ !(unsigned)(a > b); }): int 4 1 1 1 -9 -2
+!(unsigned)(p == q): int 4 1 1 1 -9 -2
+!(unsigned)(f > 1.5f): int 4 0 1 1 -10 -1
+!(_Bool)(a > b): int 4 1 1 1 -9 -2
+!!(_Bool)(a > b): int 4 0 1 1 -10 -1
+!(_Bool)(a && b): int 4 0 1 1 -10 -1
+!(_Bool)(a || z): int 4 0 1 1 -10 -1
+!(_Bool)!a: int 4 1 1 1 -9 -2
+a && (_Bool)(a > b): int 4 0 1 1 -10 -1
+z || (_Bool)(a < b): int 4 1 1 1 -9 -2
+1 && (_Bool)(a > b): int 4 0 1 1 -10 -1
+0 || (_Bool)(a && b): int 4 1 1 1 -9 -2
+a && b && (_Bool)(l > 3): int 4 1 1 1 -9 -2
+!(a && (_Bool)(a > b)): int 4 1 1 1 -9 -2
+(_Bool)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(_Bool)(a > b)): int 4 1 1 1 -9 -2
+(a, !(_Bool)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (_Bool)(a > b) : (_Bool)(a < b)): int 4 0 1 1 -10 -1
+({ !(_Bool)(a > b); }): int 4 1 1 1 -9 -2
+!(_Bool)(p == q): int 4 1 1 1 -9 -2
+!(_Bool)(f > 1.5f): int 4 0 1 1 -10 -1
+!(enum e)(a > b): int 4 1 1 1 -9 -2
+!!(enum e)(a > b): int 4 0 1 1 -10 -1
+!(enum e)(a && b): int 4 0 1 1 -10 -1
+!(enum e)(a || z): int 4 0 1 1 -10 -1
+!(enum e)!a: int 4 1 1 1 -9 -2
+a && (enum e)(a > b): int 4 0 1 1 -10 -1
+z || (enum e)(a < b): int 4 1 1 1 -9 -2
+1 && (enum e)(a > b): int 4 0 1 1 -10 -1
+0 || (enum e)(a && b): int 4 1 1 1 -9 -2
+a && b && (enum e)(l > 3): int 4 1 1 1 -9 -2
+!(a && (enum e)(a > b)): int 4 1 1 1 -9 -2
+(enum e)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(enum e)(a > b)): int 4 1 1 1 -9 -2
+(a, !(enum e)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (enum e)(a > b) : (enum e)(a < b)): int 4 0 1 1 -10 -1
+({ !(enum e)(a > b); }): int 4 1 1 1 -9 -2
+!(enum e)(p == q): int 4 1 1 1 -9 -2
+!(enum e)(f > 1.5f): int 4 0 1 1 -10 -1
+!(unsigned char)(a > b): int 4 1 1 1 -9 -2
+!!(unsigned char)(a > b): int 4 0 1 1 -10 -1
+!(unsigned char)(a && b): int 4 0 1 1 -10 -1
+!(unsigned char)(a || z): int 4 0 1 1 -10 -1
+!(unsigned char)!a: int 4 1 1 1 -9 -2
+a && (unsigned char)(a > b): int 4 0 1 1 -10 -1
+z || (unsigned char)(a < b): int 4 1 1 1 -9 -2
+1 && (unsigned char)(a > b): int 4 0 1 1 -10 -1
+0 || (unsigned char)(a && b): int 4 1 1 1 -9 -2
+a && b && (unsigned char)(l > 3): int 4 1 1 1 -9 -2
+!(a && (unsigned char)(a > b)): int 4 1 1 1 -9 -2
+(unsigned char)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(unsigned char)(a > b)): int 4 1 1 1 -9 -2
+(a, !(unsigned char)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (unsigned char)(a > b) : (unsigned char)(a < b)): int 4 0 1 1 -10 -1
+({ !(unsigned char)(a > b); }): int 4 1 1 1 -9 -2
+!(unsigned char)(p == q): int 4 1 1 1 -9 -2
+!(unsigned char)(f > 1.5f): int 4 0 1 1 -10 -1
+!(unsigned short)(a > b): int 4 1 1 1 -9 -2
+!!(unsigned short)(a > b): int 4 0 1 1 -10 -1
+!(unsigned short)(a && b): int 4 0 1 1 -10 -1
+!(unsigned short)(a || z): int 4 0 1 1 -10 -1
+!(unsigned short)!a: int 4 1 1 1 -9 -2
+a && (unsigned short)(a > b): int 4 0 1 1 -10 -1
+z || (unsigned short)(a < b): int 4 1 1 1 -9 -2
+1 && (unsigned short)(a > b): int 4 0 1 1 -10 -1
+0 || (unsigned short)(a && b): int 4 1 1 1 -9 -2
+a && b && (unsigned short)(l > 3): int 4 1 1 1 -9 -2
+!(a && (unsigned short)(a > b)): int 4 1 1 1 -9 -2
+(unsigned short)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(unsigned short)(a > b)): int 4 1 1 1 -9 -2
+(a, !(unsigned short)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (unsigned short)(a > b) : (unsigned short)(a < b)): int 4 0 1 1 -10 -1
+({ !(unsigned short)(a > b); }): int 4 1 1 1 -9 -2
+!(unsigned short)(p == q): int 4 1 1 1 -9 -2
+!(unsigned short)(f > 1.5f): int 4 0 1 1 -10 -1
+!(unsigned long long)(a > b): int 4 1 1 1 -9 -2
+!!(unsigned long long)(a > b): int 4 0 1 1 -10 -1
+!(unsigned long long)(a && b): int 4 0 1 1 -10 -1
+!(unsigned long long)(a || z): int 4 0 1 1 -10 -1
+!(unsigned long long)!a: int 4 1 1 1 -9 -2
+a && (unsigned long long)(a > b): int 4 0 1 1 -10 -1
+z || (unsigned long long)(a < b): int 4 1 1 1 -9 -2
+1 && (unsigned long long)(a > b): int 4 0 1 1 -10 -1
+0 || (unsigned long long)(a && b): int 4 1 1 1 -9 -2
+a && b && (unsigned long long)(l > 3): int 4 1 1 1 -9 -2
+!(a && (unsigned long long)(a > b)): int 4 1 1 1 -9 -2
+(unsigned long long)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(unsigned long long)(a > b)): int 4 1 1 1 -9 -2
+(a, !(unsigned long long)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (unsigned long long)(a > b) : (unsigned long long)(a < b)): int 4 0 1 1 -10 -1
+({ !(unsigned long long)(a > b); }): int 4 1 1 1 -9 -2
+!(unsigned long long)(p == q): int 4 1 1 1 -9 -2
+!(unsigned long long)(f > 1.5f): int 4 0 1 1 -10 -1
+!(unsigned)(_Bool)(a > b): int 4 1 1 1 -9 -2
+!!(unsigned)(_Bool)(a > b): int 4 0 1 1 -10 -1
+!(unsigned)(_Bool)(a && b): int 4 0 1 1 -10 -1
+!(unsigned)(_Bool)(a || z): int 4 0 1 1 -10 -1
+!(unsigned)(_Bool)!a: int 4 1 1 1 -9 -2
+a && (unsigned)(_Bool)(a > b): int 4 0 1 1 -10 -1
+z || (unsigned)(_Bool)(a < b): int 4 1 1 1 -9 -2
+1 && (unsigned)(_Bool)(a > b): int 4 0 1 1 -10 -1
+0 || (unsigned)(_Bool)(a && b): int 4 1 1 1 -9 -2
+a && b && (unsigned)(_Bool)(l > 3): int 4 1 1 1 -9 -2
+!(a && (unsigned)(_Bool)(a > b)): int 4 1 1 1 -9 -2
+(unsigned)(_Bool)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(unsigned)(_Bool)(a > b)): int 4 1 1 1 -9 -2
+(a, !(unsigned)(_Bool)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (unsigned)(_Bool)(a > b) : (unsigned)(_Bool)(a < b)): int 4 0 1 1 -10 -1
+({ !(unsigned)(_Bool)(a > b); }): int 4 1 1 1 -9 -2
+!(unsigned)(_Bool)(p == q): int 4 1 1 1 -9 -2
+!(unsigned)(_Bool)(f > 1.5f): int 4 0 1 1 -10 -1
+!(char *)(word)(a > b): int 4 1 1 1 -9 -2
+!!(char *)(word)(a > b): int 4 0 1 1 -10 -1
+!(char *)(word)(a && b): int 4 0 1 1 -10 -1
+!(char *)(word)(a || z): int 4 0 1 1 -10 -1
+!(char *)(word)!a: int 4 1 1 1 -9 -2
+a && (char *)(word)(a > b): int 4 0 1 1 -10 -1
+z || (char *)(word)(a < b): int 4 1 1 1 -9 -2
+1 && (char *)(word)(a > b): int 4 0 1 1 -10 -1
+0 || (char *)(word)(a && b): int 4 1 1 1 -9 -2
+a && b && (char *)(word)(l > 3): int 4 1 1 1 -9 -2
+!(a && (char *)(word)(a > b)): int 4 1 1 1 -9 -2
+(char *)(word)(a > b) && a: int 4 0 1 1 -10 -1
+(z ? 1 : !(char *)(word)(a > b)): int 4 1 1 1 -9 -2
+(a, !(char *)(word)(a > b)): int 4 1 1 1 -9 -2
+!(z ? (char *)(word)(a > b) : (char *)(word)(a < b)): int 4 0 1 1 -10 -1
+({ !(char *)(word)(a > b); }): int 4 1 1 1 -9 -2
+!(char *)(word)(p == q): int 4 1 1 1 -9 -2
+!(char *)(word)(f > 1.5f): int 4 0 1 1 -10 -1
+(unsigned)(a > b): unsigned 4 0 0 0 4294967286 4294967295
+(unsigned)(a && b): unsigned 4 1 0 0 4294967287 4294967294
+(_Bool)(a && b): _Bool 1 1 1 1 -9 -2
+((unsigned)(a > b) ?: z): unsigned 4 0 0 0 4294967286 4294967295
+-1 fffffffffffffffe -1
+4 5
+!(unsigned)(a > b): int 4 0 1 1 7 -1
+!!(unsigned)(a > b): int 4 1 1 1 8 -2
+!(unsigned)(a && b): int 4 0 1 1 7 -1
+!(unsigned)(a || z): int 4 0 1 1 7 -1
+!(unsigned)!a: int 4 1 1 1 8 -2
+a && (unsigned)(a > b): int 4 1 1 1 8 -2
+z || (unsigned)(a < b): int 4 1 1 1 8 -2
+1 && (unsigned)(a > b): int 4 1 1 1 8 -2
+0 || (unsigned)(a && b): int 4 1 1 1 8 -2
+a && b && (unsigned)(l > 3): int 4 0 1 1 7 -1
+!(a && (unsigned)(a > b)): int 4 0 1 1 7 -1
+(unsigned)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(unsigned)(a > b)): int 4 1 1 1 8 -2
+(a, !(unsigned)(a > b)): int 4 0 1 1 7 -1
+!(z ? (unsigned)(a > b) : (unsigned)(a < b)): int 4 0 1 1 7 -1
+({ !(unsigned)(a > b); }): int 4 0 1 1 7 -1
+!(unsigned)(p == q): int 4 0 1 1 7 -1
+!(unsigned)(f > 1.5f): int 4 1 1 1 8 -2
+!(_Bool)(a > b): int 4 0 1 1 7 -1
+!!(_Bool)(a > b): int 4 1 1 1 8 -2
+!(_Bool)(a && b): int 4 0 1 1 7 -1
+!(_Bool)(a || z): int 4 0 1 1 7 -1
+!(_Bool)!a: int 4 1 1 1 8 -2
+a && (_Bool)(a > b): int 4 1 1 1 8 -2
+z || (_Bool)(a < b): int 4 1 1 1 8 -2
+1 && (_Bool)(a > b): int 4 1 1 1 8 -2
+0 || (_Bool)(a && b): int 4 1 1 1 8 -2
+a && b && (_Bool)(l > 3): int 4 0 1 1 7 -1
+!(a && (_Bool)(a > b)): int 4 0 1 1 7 -1
+(_Bool)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(_Bool)(a > b)): int 4 1 1 1 8 -2
+(a, !(_Bool)(a > b)): int 4 0 1 1 7 -1
+!(z ? (_Bool)(a > b) : (_Bool)(a < b)): int 4 0 1 1 7 -1
+({ !(_Bool)(a > b); }): int 4 0 1 1 7 -1
+!(_Bool)(p == q): int 4 0 1 1 7 -1
+!(_Bool)(f > 1.5f): int 4 1 1 1 8 -2
+!(enum e)(a > b): int 4 0 1 1 7 -1
+!!(enum e)(a > b): int 4 1 1 1 8 -2
+!(enum e)(a && b): int 4 0 1 1 7 -1
+!(enum e)(a || z): int 4 0 1 1 7 -1
+!(enum e)!a: int 4 1 1 1 8 -2
+a && (enum e)(a > b): int 4 1 1 1 8 -2
+z || (enum e)(a < b): int 4 1 1 1 8 -2
+1 && (enum e)(a > b): int 4 1 1 1 8 -2
+0 || (enum e)(a && b): int 4 1 1 1 8 -2
+a && b && (enum e)(l > 3): int 4 0 1 1 7 -1
+!(a && (enum e)(a > b)): int 4 0 1 1 7 -1
+(enum e)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(enum e)(a > b)): int 4 1 1 1 8 -2
+(a, !(enum e)(a > b)): int 4 0 1 1 7 -1
+!(z ? (enum e)(a > b) : (enum e)(a < b)): int 4 0 1 1 7 -1
+({ !(enum e)(a > b); }): int 4 0 1 1 7 -1
+!(enum e)(p == q): int 4 0 1 1 7 -1
+!(enum e)(f > 1.5f): int 4 1 1 1 8 -2
+!(unsigned char)(a > b): int 4 0 1 1 7 -1
+!!(unsigned char)(a > b): int 4 1 1 1 8 -2
+!(unsigned char)(a && b): int 4 0 1 1 7 -1
+!(unsigned char)(a || z): int 4 0 1 1 7 -1
+!(unsigned char)!a: int 4 1 1 1 8 -2
+a && (unsigned char)(a > b): int 4 1 1 1 8 -2
+z || (unsigned char)(a < b): int 4 1 1 1 8 -2
+1 && (unsigned char)(a > b): int 4 1 1 1 8 -2
+0 || (unsigned char)(a && b): int 4 1 1 1 8 -2
+a && b && (unsigned char)(l > 3): int 4 0 1 1 7 -1
+!(a && (unsigned char)(a > b)): int 4 0 1 1 7 -1
+(unsigned char)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(unsigned char)(a > b)): int 4 1 1 1 8 -2
+(a, !(unsigned char)(a > b)): int 4 0 1 1 7 -1
+!(z ? (unsigned char)(a > b) : (unsigned char)(a < b)): int 4 0 1 1 7 -1
+({ !(unsigned char)(a > b); }): int 4 0 1 1 7 -1
+!(unsigned char)(p == q): int 4 0 1 1 7 -1
+!(unsigned char)(f > 1.5f): int 4 1 1 1 8 -2
+!(unsigned short)(a > b): int 4 0 1 1 7 -1
+!!(unsigned short)(a > b): int 4 1 1 1 8 -2
+!(unsigned short)(a && b): int 4 0 1 1 7 -1
+!(unsigned short)(a || z): int 4 0 1 1 7 -1
+!(unsigned short)!a: int 4 1 1 1 8 -2
+a && (unsigned short)(a > b): int 4 1 1 1 8 -2
+z || (unsigned short)(a < b): int 4 1 1 1 8 -2
+1 && (unsigned short)(a > b): int 4 1 1 1 8 -2
+0 || (unsigned short)(a && b): int 4 1 1 1 8 -2
+a && b && (unsigned short)(l > 3): int 4 0 1 1 7 -1
+!(a && (unsigned short)(a > b)): int 4 0 1 1 7 -1
+(unsigned short)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(unsigned short)(a > b)): int 4 1 1 1 8 -2
+(a, !(unsigned short)(a > b)): int 4 0 1 1 7 -1
+!(z ? (unsigned short)(a > b) : (unsigned short)(a < b)): int 4 0 1 1 7 -1
+({ !(unsigned short)(a > b); }): int 4 0 1 1 7 -1
+!(unsigned short)(p == q): int 4 0 1 1 7 -1
+!(unsigned short)(f > 1.5f): int 4 1 1 1 8 -2
+!(unsigned long long)(a > b): int 4 0 1 1 7 -1
+!!(unsigned long long)(a > b): int 4 1 1 1 8 -2
+!(unsigned long long)(a && b): int 4 0 1 1 7 -1
+!(unsigned long long)(a || z): int 4 0 1 1 7 -1
+!(unsigned long long)!a: int 4 1 1 1 8 -2
+a && (unsigned long long)(a > b): int 4 1 1 1 8 -2
+z || (unsigned long long)(a < b): int 4 1 1 1 8 -2
+1 && (unsigned long long)(a > b): int 4 1 1 1 8 -2
+0 || (unsigned long long)(a && b): int 4 1 1 1 8 -2
+a && b && (unsigned long long)(l > 3): int 4 0 1 1 7 -1
+!(a && (unsigned long long)(a > b)): int 4 0 1 1 7 -1
+(unsigned long long)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(unsigned long long)(a > b)): int 4 1 1 1 8 -2
+(a, !(unsigned long long)(a > b)): int 4 0 1 1 7 -1
+!(z ? (unsigned long long)(a > b) : (unsigned long long)(a < b)): int 4 0 1 1 7 -1
+({ !(unsigned long long)(a > b); }): int 4 0 1 1 7 -1
+!(unsigned long long)(p == q): int 4 0 1 1 7 -1
+!(unsigned long long)(f > 1.5f): int 4 1 1 1 8 -2
+!(unsigned)(_Bool)(a > b): int 4 0 1 1 7 -1
+!!(unsigned)(_Bool)(a > b): int 4 1 1 1 8 -2
+!(unsigned)(_Bool)(a && b): int 4 0 1 1 7 -1
+!(unsigned)(_Bool)(a || z): int 4 0 1 1 7 -1
+!(unsigned)(_Bool)!a: int 4 1 1 1 8 -2
+a && (unsigned)(_Bool)(a > b): int 4 1 1 1 8 -2
+z || (unsigned)(_Bool)(a < b): int 4 1 1 1 8 -2
+1 && (unsigned)(_Bool)(a > b): int 4 1 1 1 8 -2
+0 || (unsigned)(_Bool)(a && b): int 4 1 1 1 8 -2
+a && b && (unsigned)(_Bool)(l > 3): int 4 0 1 1 7 -1
+!(a && (unsigned)(_Bool)(a > b)): int 4 0 1 1 7 -1
+(unsigned)(_Bool)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(unsigned)(_Bool)(a > b)): int 4 1 1 1 8 -2
+(a, !(unsigned)(_Bool)(a > b)): int 4 0 1 1 7 -1
+!(z ? (unsigned)(_Bool)(a > b) : (unsigned)(_Bool)(a < b)): int 4 0 1 1 7 -1
+({ !(unsigned)(_Bool)(a > b); }): int 4 0 1 1 7 -1
+!(unsigned)(_Bool)(p == q): int 4 0 1 1 7 -1
+!(unsigned)(_Bool)(f > 1.5f): int 4 1 1 1 8 -2
+!(char *)(word)(a > b): int 4 0 1 1 7 -1
+!!(char *)(word)(a > b): int 4 1 1 1 8 -2
+!(char *)(word)(a && b): int 4 0 1 1 7 -1
+!(char *)(word)(a || z): int 4 0 1 1 7 -1
+!(char *)(word)!a: int 4 1 1 1 8 -2
+a && (char *)(word)(a > b): int 4 1 1 1 8 -2
+z || (char *)(word)(a < b): int 4 1 1 1 8 -2
+1 && (char *)(word)(a > b): int 4 1 1 1 8 -2
+0 || (char *)(word)(a && b): int 4 1 1 1 8 -2
+a && b && (char *)(word)(l > 3): int 4 0 1 1 7 -1
+!(a && (char *)(word)(a > b)): int 4 0 1 1 7 -1
+(char *)(word)(a > b) && a: int 4 1 1 1 8 -2
+(z ? 1 : !(char *)(word)(a > b)): int 4 1 1 1 8 -2
+(a, !(char *)(word)(a > b)): int 4 0 1 1 7 -1
+!(z ? (char *)(word)(a > b) : (char *)(word)(a < b)): int 4 0 1 1 7 -1
+({ !(char *)(word)(a > b); }): int 4 0 1 1 7 -1
+!(char *)(word)(p == q): int 4 0 1 1 7 -1
+!(char *)(word)(f > 1.5f): int 4 1 1 1 8 -2
+(unsigned)(a > b): unsigned 4 1 0 0 8 4294967294
+(unsigned)(a && b): unsigned 4 1 0 0 8 4294967294
+(_Bool)(a && b): _Bool 1 1 1 1 8 -2
+((unsigned)(a > b) ?: z): unsigned 4 1 0 0 8 4294967294
+-2 ffffffffffffffff 0
+5 5

@@ -1045,11 +1045,14 @@ static void vset_VT_JMP(void)
     int op = vtop->cmp_op;
 
     if (vtop->jtrue || vtop->jfalse) {
-        int origt = vtop->type.t;
+        CType origt = vtop->type;
         /* we need to jump to 'mov $0,%R' or 'mov $1,%R' */
         int inv = op & (op < 2); /* small optimization */
         vseti(VT_JMP+inv, gvtst(inv, 0));
-        vtop->type.t |= origt & (VT_UNSIGNED | VT_DEFSIGN);
+        /* it may be cast, to unsigned or to a pointer */
+        op = btype_size(origt.t & VT_BTYPE);
+        if (op && op <= PTR_SIZE)
+            vtop->type = origt;
     } else {
         /* otherwise convert flags (rsp. 0/1) to register */
         vtop->c.i = op;
@@ -1110,6 +1113,8 @@ static void gen_test_zero(int op)
             vtop->jtrue = j;
             vtop->cmp_op ^= 1;
         }
+        /* not what the comparison was cast to (C11 6.5.3.3p5) */
+        vtop->type.t = VT_INT;
     } else {
         vpushi(0);
         gen_op(op);
@@ -6833,6 +6838,8 @@ static void expr_landor(int op)
         nocode_wanted -= f;
     } else {
         gvtst_set(i, t);
+        /* not what the last comparison was cast to (C11 6.5.13p3, 6.5.14p3) */
+        vtop->type.t = VT_INT;
     }
 }
 
