@@ -524,6 +524,7 @@ struct SymAttr {
     nodebug     : 1,
     typalign    : 1, /* 'aligned' is from the type's name: a typedef */
 #define labelvla typalign /* of a label: an array of variable length is alive */
+#define floatparam typalign /* of an old-style parameter: a float, passed as a double */
     align8      : 1; /* of a structure: a member is aligned to 8 or more */
 };
 

@@ -3962,9 +3962,20 @@ ST_FUNC void vstore(void)
     }
 }
 
+/* The value on the stack was read from a bit-field of type 't': it is promoted
+   to int as the bit-field itself would be (C11 6.3.1.1p2), which its type
+   doesn't tell any more */
+static void promote_bf(int t)
+{
+    if ((t & VT_BITFIELD) && (t & VT_BTYPE) != VT_LLONG
+        && BIT_SIZE(t) < 32)
+        vtop->type.t = VT_INT;
+}
+
 /* post defines POST/PRE add. c is the token ++ or -- */
 ST_FUNC void inc(int post, int c)
 {
+    int t = vtop->type.t;
     test_lvalue();
     test_writable(&vtop->type);
     vdup(); /* save lvalue */
@@ -3977,8 +3988,10 @@ ST_FUNC void inc(int post, int c)
     vpushi(c - TOK_MID); 
     gen_op('+');
     vstore(); /* store value */
-    if (post)
+    if (post) {
         vpop(); /* if post op, return saved value */
+        promote_bf(t);
+    }
 }
 
 ST_FUNC CString* parse_mult_str (const char *msg)
@@ -6531,11 +6544,18 @@ special_math_val:
             {
                 Sym *fs = (vtop[-nb_args].r & VT_SYM) ? vtop[-nb_args].sym : NULL;
                 gfunc_call(nb_args);
-                /* its memory lives as long as the array of variable length
-                   around it: labels keep it */
+                /* its memory lives until the function returns, also when
+                   there are arrays of variable length around it: labels and
+                   the ends of their scopes keep it, and the arrays with it */
                 if (cur_scope && cur_scope->vla.loc && fs
-                    && (fs->v == TOK_alloca || fs->asm_label == TOK_alloca))
-                    gen_vla_sp_save(cur_scope->vla.loc);
+                    && (fs->v == TOK_alloca || fs->asm_label == TOK_alloca)) {
+                    struct scope *c;
+                    for (c = cur_scope; c; c = c->prev)
+                        if (c->vla.num) {
+                            gen_vla_sp_save(c->vla.loc);
+                            gen_vla_sp_save(c->vla.locorig);
+                        }
+                }
             }
 
             if (ret_nregs < 0) {
@@ -7311,8 +7331,7 @@ static void save_value(void)
     if (bt != VT_STRUCT) {
         int t = vtop->type.t;
         gv(RC_TYPE(t));
-        if ((t & VT_BITFIELD) && BIT_SIZE(t) < 32)
-            vtop->type.t = VT_INT; /* as a bit-field would be promoted */
+        promote_bf(t);
         return;
     }
     size = type_size(&vtop->type, &align);
@@ -7396,8 +7415,9 @@ static void new_scope(struct scope *o)
 
 static void prev_scope(struct scope *o, int is_expr)
 {
-    /* the value of a statement expression may lie in such an array */
-    if (is_expr && o->vla.num)
+    /* the value of a statement expression may lie in such an array, or in
+       what the cleanup changes */
+    if (is_expr && (o->vla.num || o->cl.s != o->prev->cl.s))
         save_value();
     block_leave(o->prev);
 
@@ -8968,6 +8988,27 @@ static void sym_push_params(Sym *ref)
     }
 }
 
+/* The float parameters of an old-style definition came as doubles (C11
+   6.5.2.2p6): from here on each is the float that was declared (6.9.1p10) */
+static void old_float_params(Sym *sa)
+{
+    while ((sa = sa->next)) {
+        Sym *s;
+        if (!sa->a.floatparam)
+            continue;
+        s = sym_find(sa->v);
+        vset(&s->type, s->r, s->c);
+        s->type.t = (s->type.t & ~VT_BTYPE) | VT_FLOAT;
+        loc = (loc - 4) & -4;
+        s->r = VT_LOCAL | VT_LVAL;
+        s->c = loc;
+        vset(&s->type, s->r, s->c);
+        vswap();
+        vstore();
+        vpop();
+    }
+}
+
 /* parse a function defined by symbol 'sym' and generate its code in
    'cur_text_section' */
 static void gen_function(Sym *sym)
@@ -9014,6 +9055,8 @@ static void gen_function(Sym *sym)
 
     gfunc_prolog(sym);
     tcc_debug_prolog_epilog(tcc_state, 0);
+    if (func_old)
+        old_float_params(sym->type.ref);
     func_vla_arg(sym);
     block(0);
     gsym(rsym);
@@ -9261,9 +9304,10 @@ static int decl(int l)
                 for (sa = sym->type.ref; (sa = sa->next) != NULL;) {
                     if (!(sa->v & ~SYM_FIELD))
                         expect("identifier");
-                    if (sa->type.t == VT_FLOAT
+                    if ((sa->type.t & VT_BTYPE) == VT_FLOAT
                         && sym->type.ref->f.func_type == FUNC_OLD) {
-                        sa->type.t = VT_DOUBLE;
+                        sa->type.t = (sa->type.t & ~VT_BTYPE) | VT_DOUBLE;
+                        sa->a.floatparam = 1;
                     }
                 }
 
