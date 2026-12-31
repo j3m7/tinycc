@@ -3281,11 +3281,31 @@ static void gen_cast_s(int t)
     gen_cast(&type);
 }
 
+/* A value that isn't used: a volatile object is still read, which is a side
+   effect (C11 5.1.2.3p2) */
+static void read_volatile(void)
+{
+    int bt = vtop->type.t & VT_BTYPE;
+    if ((vtop->r & VT_LVAL) && (vtop->type.t & VT_VOLATILE)
+        && !(vtop->type.t & VT_ARRAY)
+        && bt != VT_STRUCT && bt != VT_FUNC && bt != VT_VOID)
+        gv(is_float(vtop->type.t) ? RC_FLOAT : RC_INT);
+}
+
+static void vpop_unused(void)
+{
+    read_volatile();
+    vpop();
+}
+
 /* cast 'vtop' to 'type'. Casting to bitfields is forbidden. */
 static void gen_cast(CType *type)
 {
     int sbt, dbt, sf, df, c;
     int dbt_bt, sbt_bt, ds, ss, bits, trunc;
+
+    if ((type->t & VT_BTYPE) == VT_VOID)
+        read_volatile();
 
     /* special delayed cast for char/short */
     if (vtop->r & VT_MUSTCAST)
@@ -6916,11 +6936,12 @@ ST_FUNC void gexpr(void)
     expr_eq();
     if (tok == ',') {
         do {
-            vpop();
+            vpop_unused();
             next();
             expr_eq();
         } while (tok == ',');
 
+        read_volatile(); /* as the type forgets it now */
         /* convert array & function to pointer */
         vtop->type.t &= ~VT_QUAL;
         convert_parameter_type(&vtop->type);
@@ -7469,7 +7490,7 @@ again:
             if (!decl(VT_JMP)) {
                 /* no, regular for-loop init expr */
                 gexpr();
-                vpop();
+                vpop_unused();
             }
         }
         skip(';');
@@ -7484,7 +7505,7 @@ again:
             e = gjmp(0);
             d = gind();
             gexpr();
-            vpop();
+            vpop_unused();
             gjmp_addr(c);
             gsym(e);
         }
@@ -7667,11 +7688,11 @@ again:
                 unget_tok(t);
     expr:
                 if (flags & STMT_EXPR) {
-                    vpop();
+                    vpop_unused();
                     gexpr();
                 } else {
                     gexpr();
-                    vpop();
+                    vpop_unused();
                 }
                 skip(';');
             }
