@@ -3818,6 +3818,11 @@ static int elf_output_obj(TCCState *s1, const char *filename)
 {
     Section *s;
     int i, ret, file_offset;
+#ifdef TCC_TARGET_THUMB
+    /* lets a linker see that other files are for something else */
+    if (!have_section(s1, ".ARM.attributes"))
+        create_arm_attribute_section(s1);
+#endif
     /* Allocate strings for section names */
     alloc_sec_names(s1, 1);
     file_offset = (sizeof (ElfW(Ehdr)) + 3) & -4;

@@ -2084,6 +2084,10 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             do ++s->verbose; while (*optarg++ == 'v');
             continue;
         case TCC_OPTION_f:
+#ifdef TCC_TARGET_THUMB
+            if (!strcmp(optarg, "short-enums")) /* makes other structures */
+                return tcc_error_noabort("unsupported option '%s'", r);
+#endif
             if (set_flag(s, options_f, optarg) < 0)
                 goto unsupported_option;
             break;
@@ -2108,8 +2112,11 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
         case TCC_OPTION_m:
 #ifdef TCC_TARGET_THUMB
             if (!strcmp(optarg, "thumb") || !strcmp(optarg, "cpu=cortex-m33")
-                || !strcmp(optarg, "fpu=fpv5-sp-d16"))
+                || !strcmp(optarg, "fpu=fpv5-sp-d16") || !strcmp(optarg, "32")
+                || !strncmp(optarg, "arch=armv8-m.main", 17))
                 continue; /* what we make anyway */
+            return tcc_error_noabort("unsupported option '%s': this makes code for"
+                " -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=softfp only", r);
 #endif
             if (set_flag(s, options_m, optarg) < 0) {
                 if (x = atoi(optarg), x != 32 && x != 64)
