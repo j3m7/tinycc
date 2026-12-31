@@ -27,13 +27,34 @@ static u64 number(u64 near)
     if (r & 3) return (r & 4 ? SIGN : 0) | m | (u64)((EXP(near) + (r >> 8) % 120 - 60) & 0x7ff) << 52;
     return (r & 4 ? SIGN : 0) | m | (u64)exps[(r >> 8) % (sizeof exps / sizeof *exps)] << 52;
 }
+/* Pair 'i' of a class that is rare among those: exponents 'i' % 71 apart, and
+   the sum, or product or quotient, is a few half units next to a power of two.
+   There the result is moved left by one and the last bit kept decides.
+   (libgcc 16.2 adds wrongly at a distance of 33 with unlike signs.) */
+static void close_pair(u32 i, u64 *a, u64 *b)
+{
+    int d = i % 71, how = i / 71 % 8, e = 200 + rnd() % 1600;
+    u64 m = number(0) & (HIDDEN - 1), s = rnd() & SIGN, r = rnd(), x, y;
+    int j = (int)(r % 9) - 4;
+    if (how < 6) { /* 2^e, or j units from it, and what is taken away or added */
+        x = ((u64)e << 52) + (long long)(how & 1 ? j : 0) | s;
+        y = (u64)(e - d) << 52 | m | ((how & 2 ? SIGN : 0) ^ s);
+        if (how >= 4) /* half a unit and a little: the tie */
+            y = ((u64)(e - 53 - (r >> 8 & 1)) << 52) + j | (y & SIGN);
+    } else { /* x * y or x / y near a power of two */
+        x = (u64)e << 52 | m | s;
+        y = how == 6 ? x + j : __aeabi_ddiv((u64)(1023 + (r >> 8) % 71 - 35) << 52, x) + j;
+    }
+    if (r >> 40 & 1) *a = x, *b = y; else *a = y, *b = x;
+}
 #ifdef LIST
 int main(void)
 {
     u64 s[22] = { 0 }, a = 0, b; int i, k;
 #define S(x) s[k] = (s[k] ^ (u64)(x)) * 0x100000001b3ull + (s[k] >> 47), k++
     for (i = 0; i < 3000; i++) {
-        a = number(a), b = number(a); k = 0;
+        if (i & 1) close_pair(rnd() >> 40, &a, &b); else a = number(a), b = number(a);
+        k = 0;
         S(__aeabi_dadd(a, b)); S(__aeabi_dsub(a, b)); S(__aeabi_drsub(a, b)); S(__aeabi_dmul(a, b)); S(__aeabi_ddiv(a, b));
         S(__aeabi_dcmpeq(a, b)); S(__aeabi_dcmplt(a, b)); S(__aeabi_dcmple(a, b)); S(__aeabi_dcmpgt(a, b) * 2 + __aeabi_dcmpge(a, b)); S(__aeabi_dcmpun(a, b));
         S(__aeabi_d2iz(a)); S(__aeabi_d2uiz(a)); S(__aeabi_d2lz(a)); S(__aeabi_d2ulz(a)); S(__aeabi_d2f(a)); S(__aeabi_f2d(b >> s[0] % 33));
@@ -55,7 +76,8 @@ int main(int argc, char **argv)
 {
     long i, rounds = (argc > 1 ? atol(argv[1]) : 20) * 1000000; volatile double x, y; volatile float f; u32 u;
     for (i = 0; i < rounds; i++) {
-        a = number(b), b = number(a), x = D(a), y = D(b);
+        if (i & 1) close_pair(i >> 1, &a, &b); else a = number(b), b = number(a);
+        x = D(a), y = D(b);
         check("+", same(__aeabi_dadd(a, b), U(x + y))); check("-", same(__aeabi_dsub(a, b), U(x - y))); check("reverse -", same(__aeabi_drsub(a, b), U(y - x)));
         check("*", same(__aeabi_dmul(a, b), U(x * y))); check("/", same(__aeabi_ddiv(a, b), U(x / y)));
         check("==", __aeabi_dcmpeq(a, b) == (x == y)); check("<", __aeabi_dcmplt(a, b) == (x < y)); check("<=", __aeabi_dcmple(a, b) == (x <= y));
