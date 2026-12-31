@@ -980,6 +980,11 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
                 /* keep first-found weak definition, ignore subsequents */
             } else if (s->sh_flags & SHF_DYNSYM) {
                 /* we accept that two DLL define the same symbol */
+            } else if ((sym_type == STT_FUNC) != (ELFW(ST_TYPE)(esym->st_info) == STT_FUNC)
+                       && (shndx == SHN_COMMON || esym->st_shndx == SHN_COMMON
+                           || IS_BSS(s1, shndx) || IS_BSS(s1, esym->st_shndx))) {
+                /* a variable without value isn't a function too */
+                goto twice;
             } else if (shndx == SHN_COMMON && esym->st_shndx == SHN_COMMON) {
                 /* the larger one, and the larger alignment, which is the value */
                 if (size > esym->st_size)
@@ -1006,6 +1011,7 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
                 printf("new_bind=%x new_shndx=%x new_vis=%x old_bind=%x old_shndx=%x old_vis=%x\n",
                        sym_bind, shndx, new_vis, esym_bind, esym->st_shndx, esym_vis);
 #endif
+            twice:
                 tcc_error_noabort("link symbol '%s' defined twice", name);
             }
         } else {
@@ -3512,6 +3518,10 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     Section *s, *dynrel, *dynamic;
     ElfW(Sym) *sym;
 
+    if (s1->has_text_addr) {
+        tcc_error_noabort("an address for the code needs -static: this program lies anywhere in memory");
+        goto the_end;
+    }
     create_arm_attribute_section(s1);
     tcc_add_runtime(s1);
     resolve_common_syms(s1);
@@ -4023,8 +4033,12 @@ invalid:
         if (i == ehdr.e_shstrndx)
             continue;
         sh = &shdr[i];
-	if (sh->sh_type == SHT_RELX)
+	if (sh->sh_type == SHT_RELX) {
+	  /* nothing to relocate in a 'linkonce' section that isn't added */
+	  if (sm_table[sh->sh_info].link_once)
+	    continue;
 	  sh = &shdr[sh->sh_info];
+	}
         /* ignore sections types we do not handle (plus relocs to those) */
         sh_name = strsec + sh->sh_name;
         if (0 == strncmp(sh_name, ".debug_", 7)
@@ -4220,8 +4234,7 @@ invalid:
             /* take relocation offset information */
             offseti = sm_table[sh->sh_info].offset;
             /* (two sections of relocations with one name for different ones) */
-            if (!sm_table[sh->sh_info].link_once
-                && sm_table[sh->sh_info].s != s1->sections[s->sh_info]) {
+            if (sm_table[sh->sh_info].s != s1->sections[s->sh_info]) {
                 tcc_error_noabort("relocations in '%s' for two sections",
                     strsec + sh->sh_name);
                 goto the_end;
@@ -4248,8 +4261,7 @@ invalid:
                         || rel->r_offset > shdr[sh->sh_info].sh_size - RELOC_SIZE))
                     goto invalid_reloc;
                 sym_index = old_to_new_syms[sym_index];
-                /* ignore link_once in rel section. */
-                if (!sym_index && !sm_table[sh->sh_info].link_once
+                if (!sym_index
 #ifdef TCC_TARGET_ARM
                     && type != R_ARM_V4BX
 #elif defined TCC_TARGET_RISCV64
