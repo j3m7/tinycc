@@ -339,6 +339,25 @@ static void floats(void)
         form(T2_VMRS, "vmrs APSR_nzcv, fpscr");
 }
 
+static void coprocessors(void)
+{
+    static const char *const two[] = {"mcrr", "mrrc", "", "mrrc2"};
+    int cp, op, r, r2, c, i;
+    for (cp = 0; cp < 8; cp++)
+        for (op = 0; op <= 16; op++) {
+            for (r = 0; r < 15; r++)
+                for (r2 = 0; r2 < 15; r2++)
+                    for (i = 0; i < 4; i++)
+                        if (i != 2)
+                            form(t2_mcrr(i & 1, i >> 1, cp, op, r, r2, (r * 7 + r2 + op) % 16), "%s p%d, #%d, %s, %s, c%d",
+                                 two[i], cp, op, reg[r], reg[r2], (r * 7 + r2 + op) % 16);
+            for (c = 0; c < 16; c++)
+                for (i = 0; i <= 8; i++)
+                    form(t2_cdp(cp, op, c, c * 5 % 16, (c * 3 + i) % 16, i), "cdp p%d, #%d, c%d, c%d, c%d, #%d",
+                         cp, op, c, c * 5 % 16, (c * 3 + i) % 16, i);
+        }
+}
+
 /* what the assembler can't be asked in reasonable time */
 static int self(void)
 {
@@ -388,6 +407,7 @@ int main(int argc, char **argv)
     memory();
     branches();
     floats();
+    coprocessors();
     printf("%lu instructions %s\n", count, refused ? "refused" : "encoded");
     return fclose(text) || (code && fclose(code));
 }

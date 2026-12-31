@@ -10,6 +10,8 @@ unknown instruction 'cmps'|cmps r0, r1
 'add' has no form for these operands|add r0, r1, #0x12345
 'add' has no form for these operands|add r0, r1, sp
 'and' has no form for these operands|and sp, r1, r2
+'adds' has no form for these operands|adds r0, pc
+'add' has no form for these operands|add pc, pc
 'orr' has no form for these operands|orr r0, r1, #0x101
 'ldr' has no form for these operands|ldr r0, [r1, #4096]
 'ldr' has no form for these operands|ldr r0, [r1, #-256]
@@ -28,6 +30,12 @@ unknown instruction 'cmps'|cmps r0, r1
 'vldr' has no form for these operands|vldr s0, [r0, #2]
 'vmov' has no form for these operands|vmov d0, s1
 'vstmdb' has no form for these operands|vstmdb r0, {s0}
+'mrrc' has no form for these operands|mrrc p4, #1, r0, r0, c0
+'mcrr' has no form for these operands|mcrr p10, #1, r0, r1, c0
+'mcrr' has no form for these operands|mcrr p4, #16, r0, r1, c0
+'cdp' has no form for these operands|cdp p4, #0, c0, c0, c1, #8
+coprocessor p0 to p15 expected|mcrr r4, #1, r0, r1, c0
+coprocessor register c0 to c15 expected|mcrr p4, #1, r0, r1, c16
 isn't supported|ldr r0, =1234
 register s0 to s31 expected|vadd.f32 s0, s1, s32
 end of line expected|add r0, 5, r1

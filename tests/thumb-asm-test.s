@@ -38,6 +38,8 @@ first:
     adds.w r0, r0, #256
     add r0, r1, #4095
     add r5, #0x12000
+    add r3, pc
+    add r12, pc
     add r1, r2, #-8
     adc.w r0, r1, r2
     adc r0, r1, #3
@@ -199,6 +201,12 @@ back:
     vmov r2, s31
     vmov r0, r1, d7
     vmov d8, r2, r3
+    cdp p4, #0, c0, c0, c1, #0
+    cdp p7, #15, c15, c14, c13, #7
+    mcrr p4, #1, r0, r1, c0
+    mcrr p0, #15, lr, lr, c15
+    mrrc p4, #7, r12, lr, c0
+    mrrc2 p4, 0, r2, r3, c8
     vmrs APSR_nzcv, fpscr
     vmrs r3, fpscr
 1:  b.w 1b

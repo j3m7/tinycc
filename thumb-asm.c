@@ -64,7 +64,9 @@ enum {
     I_VUN,    /* sd, sm */
     I_VCMP,   /* sd, sm or #0 */
     I_VMOV,   /* between s, d and core registers */
-    I_VMRS    /* rt or apsr_nzcv, fpscr */
+    I_VMRS,   /* rt or apsr_nzcv, fpscr */
+    I_CDP,    /* p<n>, #op, crd, crn, crm, #op2 */
+    I_MCRR    /* p<n>, #op, rt, rt2, crm */
 };
 
 #define CAN_S 0x100 /* the form can set the flags: "s" after the name */
@@ -187,6 +189,11 @@ static const struct insn {
     { "vcmpe.f32", I_VCMP, T2_VCMPE },
     { "vmov", I_VMOV, 0 },
     { "vmrs", I_VMRS, 0 },
+
+    { "cdp", I_CDP, 0 },
+    { "mcrr", I_MCRR, 0 },
+    { "mrrc", I_MCRR, 1 },
+    { "mrrc2", I_MCRR, 3 },
 };
 
 static const char conds[][3] = { /* by number; hs is cs, lo is cc */
@@ -277,6 +284,19 @@ static int asm_sreg(void)
     if (r < 0 || r > 31)
         expect("register s0 to s31");
     return r;
+}
+
+/* a coprocessor, p0 to p15, or a register of one, c0 to c15 */
+static int asm_cop(int letter)
+{
+    const char *p = tok >= TOK_IDENT ? get_tok_str(tok, NULL) : "";
+    char *end;
+    int n;
+
+    if (*p != letter || !isnum(p[1]) || (n = strtoul(p + 1, &end, 10), *end) || (unsigned)n > 15)
+        expect(letter == 'p' ? "coprocessor p0 to p15" : "coprocessor register c0 to c15");
+    next();
+    return n;
 }
 
 /* a number, "#" before it or not */
@@ -494,7 +514,7 @@ static uint32_t asm_vmov(void)
 /* reads the operands and gives the instruction */
 static uint32_t asm_insn(const struct insn *in, int s, int cond)
 {
-    int op = in->op, a, b, c, d;
+    int op = in->op, a, b, c, d, e;
 
     switch (in->form & 0xff) {
     case I_CONST:
@@ -515,7 +535,8 @@ static uint32_t asm_insn(const struct insn *in, int s, int cond)
         if ((c = asm_parse_regvar(tok)) >= 0) {
             next();
             if (tok != ',')
-                return t2_dp_reg(op, s, a, a, c, T2_LSL, 0);
+                return op == T2_ADD && !s && c == T2_PC ? t2_add_pc(a)
+                                                        : t2_dp_reg(op, s, a, a, c, T2_LSL, 0);
             /* "rd, rm, shift" isn't valid: this is rn */
             b = c;
             asm_comma();
@@ -700,6 +721,26 @@ static uint32_t asm_insn(const struct insn *in, int s, int cond)
             expect("fpscr");
         next();
         return a == T2_PC ? T2_VMRS : T2_REG(a) ? (T2_VMRS & ~0xf000u) | a << 12 : T2_NO;
+    case I_CDP:
+    case I_MCRR:
+        a = asm_cop('p');
+        asm_comma();
+        b = asm_const();
+        asm_comma();
+        if ((in->form & 0xff) == I_MCRR) {
+            c = asm_reg();
+            asm_comma();
+            d = asm_reg();
+            asm_comma();
+            return t2_mcrr(op & 1, op >> 1, a, b, c, d, asm_cop('c'));
+        }
+        c = asm_cop('c');
+        asm_comma();
+        d = asm_cop('c');
+        asm_comma();
+        e = asm_cop('c');
+        asm_comma();
+        return t2_cdp(a, b, c, d, e, asm_const());
     }
     return T2_NO;
 }

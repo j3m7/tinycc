@@ -479,6 +479,25 @@ static uint32_t t2_vmov_core2(int to_core, int d, int r, int r2)
     return T2((to_core ? 0xec50 : 0xec40) | r2, r << 12 | 0xb10 | d);
 }
 
+/* Coprocessors 0 to 7, which Armv8-M leaves to the chip's maker; 8 to 15 are
+   the architecture's own (10 and 11 the floating point unit). */
+static uint32_t t2_cdp(int cp, int op, int crd, int crn, int crm, int op2)
+{
+    if ((unsigned)cp > 7 || (unsigned)op > 15 || (unsigned)op2 > 7
+        || (unsigned)crd > 15 || (unsigned)crn > 15 || (unsigned)crm > 15)
+        return T2_NO;
+    return T2(0xee00 | op << 4 | crn, crd << 12 | cp << 8 | op2 << 5 | crm);
+}
+
+/* two core registers to a coprocessor or from it; "2": mrrc2 */
+static uint32_t t2_mcrr(int to_core, int two, int cp, int op, int r, int r2, int crm)
+{
+    if ((unsigned)cp > 7 || (unsigned)op > 15 || (unsigned)crm > 15
+        || !T2_REG(r) || !T2_REG(r2) || (to_core && r == r2))
+        return T2_NO;
+    return T2((two ? 0xfc40 : 0xec40) | (to_core ? 0x10 : 0) | r2, r << 12 | cp << 8 | op << 4 | crm);
+}
+
 /* the value of a "modified immediate" i:imm3:imm8 */
 static uint32_t t2_const_value(uint32_t x)
 {
