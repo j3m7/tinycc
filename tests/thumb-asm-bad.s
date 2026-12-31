@@ -33,3 +33,14 @@ register s0 to s31 expected|vadd.f32 s0, s1, s32
 end of line expected|add r0, 5, r1
 registers in ascending order expected|push {r4-r2}
 only the unified syntax is supported|.syntax divided
+'adds' has no form for these operands|adds pc, r0, #1
+'orr' has no form for these operands|orr r0, pc, #1
+'subs' has no form for these operands|subs pc, lr, #4
+'beq' has to be the last|itt eq; beq x; moveq r0, #1; x:
+'bxeq' has to be the last|itt eq; bxeq lr; moveq r0, #1
+'moveq' has to be the last|itt eq; moveq pc, lr; moveq r0, #1
+'ldreq' has to be the last|itt eq; ldreq pc, [r0]; moveq r0, #1
+'popeq' has to be the last|itt eq; popeq {r0, pc}; moveq r0, #1
+'popeq' has to be the last|itt eq; popeq {pc}; moveq r0, #1
+'bkpteq' can't have a condition|it eq; bkpteq #1
+an it block without all its instructions|ite eq; moveq r0, #1; .word 1

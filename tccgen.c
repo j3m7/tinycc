@@ -573,6 +573,9 @@ ST_FUNC void put_extern_sym2(Sym *sym, int sh_num,
         esym->st_value = value;
         esym->st_size = size;
         esym->st_shndx = sh_num;
+        /* the assembler has made it, without a type */
+        if ((sym->type.t & VT_BTYPE) == VT_FUNC && ELFW(ST_TYPE)(esym->st_info) == STT_NOTYPE)
+            esym->st_info = ELFW(ST_INFO)(ELFW(ST_BIND)(esym->st_info), STT_FUNC);
     }
     update_storage(sym);
 }

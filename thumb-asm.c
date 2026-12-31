@@ -207,6 +207,15 @@ static int asm_cond(const char *s)
    conditions, the next one in the lowest four bits */
 static int it_left, it_conds;
 
+/* called where assembler text ends, and before data */
+ST_FUNC void asm_it_end(void)
+{
+    int left = it_left;
+    it_left = 0;
+    if (left)
+        tcc_error("an it block without all its instructions");
+}
+
 static const struct insn *asm_find(const char *name, int len, const char *tail, int *s)
 {
     const struct insn *in;
@@ -440,8 +449,12 @@ static uint32_t asm_branch(int link, int cond)
     asm_expr(tcc_state, &e);
     if (!e.sym)
         expect("label");
+    /* The linker has the word on a name for other files too: a weak one can be
+       replaced. */
     esym = elfsym(e.sym);
-    if (esym && esym->st_shndx == cur_text_section->sh_num)
+    if (esym && esym->st_shndx == cur_text_section->sh_num
+        && (ELFW(ST_BIND)(esym->st_info) == STB_LOCAL
+            || (e.v && ELFW(ST_BIND)(esym->st_info) != STB_WEAK)))
         off = (int)(esym->st_value & ~1) + (int)e.v - (ind + 4);
     else {
         if (e.v)
@@ -507,6 +520,9 @@ static uint32_t asm_insn(const struct insn *in, int s, int cond)
             b = c;
             asm_comma();
         }
+        /* (the encoder takes these as a test or a move) */
+        if (a == T2_PC || b == T2_PC)
+            return T2_NO;
         return asm_op2(op, s, a, b);
     case I_MOV:
         a = asm_reg();
@@ -688,6 +704,25 @@ static uint32_t asm_insn(const struct insn *in, int s, int cond)
     return T2_NO;
 }
 
+/* Does the instruction go somewhere else? */
+static int asm_jumps(const struct insn *in, uint32_t x)
+{
+    switch (in->form & 0xff) {
+    case I_B:
+    case I_BX:
+        return 1;
+    case I_MOV:
+        return x == T2_NO ? 0 : x < 0x10000 ? (x & 0xff87) == 0x4687 : (x >> 8 & 15) == T2_PC;
+    case I_MEM:
+        return (in->op & T2_LDR) == T2_LDR && (x >> 12 & 15) == T2_PC;
+    case I_MEMM:
+        return in->op & 1 && x >> 15 & 1;
+    case I_PUSH:
+        return in->op && (x >> 24 == 0xf8 ? (x >> 12 & 15) == T2_PC : x >> 15 & 1);
+    }
+    return 0;
+}
+
 ST_FUNC void asm_opcode(TCCState *s1, int token)
 {
     const struct insn *in;
@@ -743,6 +778,8 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     if (it_left) {
         if (cond != (it_conds & 15))
             tcc_error("'%s' hasn't the condition that the it block gives it", name);
+        if ((in->form & 0xff) == I_IMM && in->op == 0xbe00)
+            tcc_error("'%s' can't have a condition", name);
         it_conds >>= 4;
         it_left--;
         cond = 14; /* "it" has said it */
@@ -751,5 +788,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     x = asm_insn(in, s, cond);
     if (x == T2_NO)
         tcc_error("'%s' has no form for these operands", name);
+    if (it_left && asm_jumps(in, x)) /* (unpredictable, the manual says at IT) */
+        tcc_error("'%s' has to be the last of its it block", name);
     ot(x);
 }

@@ -1172,6 +1172,9 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
             expect("end of line");
         parse_flags &= ~PARSE_FLAG_LINEFEED; /* XXX: suppress that hack */
     }
+#ifdef TCC_TARGET_THUMB
+    asm_it_end();
+#endif
 
     parse_flags = saved_parse_flags;
     return 0;
@@ -1345,6 +1348,11 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr,
                 if (!(vtop->type.t & VT_ARRAY))
                     test_lvalue();
             } else {
+#ifdef TCC_TARGET_THUMB
+                /* a condition: its jumps end here */
+                if ((vtop->r & VT_VALMASK) == VT_CMP)
+                    gv(RC_INT);
+#endif
                 /* we want to avoid LLOCAL case, except when the 'm'
                    constraint is used. Note that it may come from
                    register storage, so we need to convert (reg)

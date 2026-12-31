@@ -4114,6 +4114,9 @@ invalid:
         s->sh_entsize = sh->sh_entsize;
         sm_table[i].new_section = 1;
     found:
+#ifdef TCC_TARGET_THUMB
+        s->map = 0;
+#endif
         size = sh->sh_size;
         /* align start of section */
         offset = section_add(s, size, sh->sh_addralign);

@@ -151,6 +151,10 @@ ST_FUNC void g(int c)
     int ind1;
     if (nocode_wanted)
         return;
+#ifdef TCC_TARGET_THUMB
+    asm_it_end();
+    gen_map('d');
+#endif
     ind1 = ind + 1;
     if (ind1 > cur_text_section->data_allocated)
         section_realloc(cur_text_section, ind1);
@@ -169,6 +173,10 @@ ST_FUNC void gen_le32 (int i)
     int ind1;
     if (nocode_wanted)
         return;
+#ifdef TCC_TARGET_THUMB
+    asm_it_end();
+    gen_map('d');
+#endif
     ind1 = ind + 4;
     if (ind1 > cur_text_section->data_allocated)
         section_realloc(cur_text_section, ind1);
@@ -182,7 +190,8 @@ ST_FUNC void gen_expr32(ExprValue *pe)
 {
     if (pe->sym)
         greloc(cur_text_section, pe->sym, ind, pe->pcrel ? R_ARM_REL32 : R_ARM_ABS32);
-    gen_le32(pe->v);
+    /* v is from the start of the section, the relocation from the word */
+    gen_le32(pe->v + (pe->pcrel ? ind : 0));
 }
 
 #ifdef TCC_TARGET_THUMB
@@ -2734,6 +2743,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
         if (regs_allocated[reg])
             saved_regset |= 1 << reg;
     }
+#ifdef TCC_TARGET_THUMB
+    if (out_reg >= 4)
+        saved_regset |= 1 << out_reg;
+#endif
 
     if (!is_output) { // prolog
         /* generate reg save code */
@@ -2775,8 +2788,12 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
                         asm_load(out_reg, &sv);
 
                         sv = *op->vt;
+#ifdef TCC_TARGET_THUMB
+                        ot(t2_mem_imm(mem_op(sv.type.t, 0), op->reg, out_reg, 0));
+#else
                         sv.r = (sv.r & ~VT_VALMASK) | out_reg;
                         asm_store(op->reg, &sv);
+#endif
                     }
                 } else {
                     asm_store(op->reg, op->vt);
@@ -3099,6 +3116,10 @@ ST_FUNC void asm_clobber(uint8_t *clobber_regs, const char *str)
     if (reg == -1) {
         tcc_error("invalid clobber register '%s'", str);
     }
+#ifdef TCC_TARGET_THUMB
+    if (reg == 11 || reg == 13 || reg == 15)
+        tcc_error("'%s' is needed and can't be clobbered", str);
+#endif
     clobber_regs[reg] = 1;
 }
 

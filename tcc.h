@@ -591,6 +591,9 @@ typedef struct Section {
     addr_t sh_addr;          /* address at which the section is relocated */
     unsigned long sh_offset; /* file offset */
     int nb_hashed_syms;      /* used to resize the hash table */
+#ifdef TCC_TARGET_THUMB
+    char map;                /* the last mapping symbol: 't' or 'd' */
+#endif
     struct Section *link;    /* link to another section */
     struct Section *reloc;   /* corresponding section for relocation, if any */
     struct Section *hash;    /* hash table for symbols */
@@ -1551,6 +1554,10 @@ ST_FUNC int classify_x86_64_va_arg(CType *ty);
 #endif
 #ifdef TCC_TARGET_THUMB
 ST_FUNC int arg_align(CType *type);
+ST_FUNC void gen_map(int kind);
+#ifdef CONFIG_TCC_ASM
+ST_FUNC void asm_it_end(void);
+#endif
 #endif
 #ifdef CONFIG_TCC_BCHECK
 ST_FUNC void gbound_args(int nb_args);

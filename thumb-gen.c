@@ -226,10 +226,23 @@ static void put_t2(int pos, uint32_t x)
 }
 
 /* the next instruction */
+/* Marks where instructions ($t) and data ($d) begin in a section with code
+   (AAELF32 5.5.5) */
+ST_FUNC void gen_map(int kind)
+{
+    Section *s = cur_text_section;
+    if (s->map == kind || !(s->sh_flags & SHF_EXECINSTR))
+        return;
+    s->map = kind;
+    put_elf_sym(symtab_section, ind, 0, ELFW(ST_INFO)(STB_LOCAL, STT_NOTYPE), 0,
+                s->sh_num, kind == 't' ? "$t" : "$d");
+}
+
 static void ot(uint32_t x)
 {
     if (nocode_wanted)
         return;
+    gen_map('t');
     if (x == T2_NO)
         no_encoding();
     if (x < 0x10000) {
@@ -256,6 +269,7 @@ static void o32(uint32_t x)
 {
     if (nocode_wanted)
         return;
+    gen_map('d');
     write32le(code_room(4), x);
     ind += 4;
 }
@@ -928,7 +942,7 @@ void gfunc_epilog(void)
 ST_FUNC void gen_fill_nops(int bytes)
 {
     if (bytes & 1)
-        tcc_error("alignment of code section not multiple of 2");
+        g(0);
     if (bytes & 2)
         ot(T2_NOP);
     for (bytes &= ~3; bytes > 0; bytes -= 4)
