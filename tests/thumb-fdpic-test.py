@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""thumb-fdpic-test.py <seed> <directory>: a random program in three files, a.c, b.c and all.h, about where variables lie: all types and
+"""thumb-fdpic-test.py <seed> <directory>: a random program in files, a.c, b.c, c.c and all.h, about where variables lie: all types and
 sizes around the limits between small and large, static or not, const, weak, in sections, declared before or after their use or in
-the other file, with and without size; loads, stores, addresses and pointers in tables; calls by pointers. It prints one sum after each
+the other file, with and without size; stored addresses at both edges of variables and outside (c.c, to be linked last); loads, stores, addresses and pointers in tables; calls by pointers. It prints one sum after each
 function. The PC's compiler with -m32 -funsigned-char must print the same (thumb-fdpic-rand.sh)."""
 import random, sys
 r = random.Random(int(sys.argv[1])); out = sys.argv[2]
@@ -57,7 +57,7 @@ for f in "ab":
     files[f] += [f"{'static ' if static[k] else ''}int f{k}(int x);" for k in range(n) if where[k] == f]
     files[f].append(f"{r.choice(['static ', ''])}int (*{r.choice(['', 'const '])}calls{f}[])(int) = {{ " + ", ".join(f"f{k}" if k >= 0 else "0" for k in see) + " };")
     if -1 in see: sys.exit("no function for a table")
-head += [f"int f{k}(int x);" for k in range(n) if not static[k]] + [f"void run{f}(void);" for f in "ab"]
+head += [f"int f{k}(int x);" for k in range(n) if not static[k]] + [f"void run{f}(void);" for f in "abc"]
 for f in "ab":
     for k in range(n):
         if where[k] == f:
@@ -65,6 +65,12 @@ for f in "ab":
             files[f].append(f"{'static ' if static[k] else ''}int f{k}(int x)\n{{\n    {pad}\n    {body(f, n)}\n    return x * {r.randrange(9)} + (int)sum % 100;\n}}")
     ints = [v for v in variables if v["t"] == "int" and (v["file"] == f or not v["static"])]
     files[f].append(f"void run{f}(void)\n{{\n" + "".join(f'    mix(calls{f}[{k}]({k})); printf("{f}{k} %08x\\n", sum);\n' for k in range(n)) + "}")
-    if f == "a": files[f].append("unsigned sum; int depth; void mix(unsigned x) { sum = (sum ^ x) * 16777619u + 7; }\nint which(const int *p) { return p != 0; }\nint main(void) { runa(); runb(); runa(); return 0; }")
+    if f == "a": files[f].append("unsigned sum; int depth; void mix(unsigned x) { sum = (sum ^ x) * 16777619u + 7; }\nint which(const int *p) { return p != 0; }\nint main(void) { runa(); runb(); runa(); runc(); printf(\"c %08x\\n\", sum); return 0; }")
 open(f"{out}/all.h", "w").write("\n".join(head) + "\n")
-for f in "ab": open(f"{out}/{f}.c", "w").write('#include "all.h"\n' + "\n".join(files[f] + late[f]) + "\n")
+edges = [v for v in variables if not v["static"]]; r.shuffle(edges); L = ["const char pad[PAD] = { 1 }; const int last[4] = { 1, 2, 3, 4 };", "const int *last_ends[] = { last + 4, last, last - 1, last + 50000 }, *const last_end = last + 4;"]; M = []
+for v in edges[:12]:
+    q = "const " if v["const"] else ""; e = f"e{v['name']}"; k = [v["n"], 0, -1, r.choice([-30000, 30000]), r.randint(-3, v["n"] + 3)]; b = "" if v["array"] else "&"
+    L.append(f"{r.choice(['static ', ''])}{q}{v['t']} *{r.choice(['', 'const '])}{e}[] = {{ " + ", ".join(f"{b}{v['name']} + {x}" for x in k) + " };")
+    M += [f"mix((unsigned)((const char *){e}[{j}] - (const char *){b}{v['name']}));" for j in range(5)]
+files["c"] = L + ["void runc(void)\n{\n    const int *p;\n    for (p = last; p != last_end && p < last + 9; p++) mix(*p);\n    mix(last_ends[0] - last); mix(last_ends[1] - last); mix(last_ends[2] - last); mix(last_ends[3] - last);\n    " + "\n    ".join(M) + "\n}"]; late["c"] = []
+for f in "abc": open(f"{out}/{f}.c", "w").write('#include "all.h"\n' + "\n".join(files[f] + late[f]) + "\n")

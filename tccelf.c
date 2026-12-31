@@ -3667,6 +3667,21 @@ static void check_sides(TCCState *s1)
     }
 }
 
+/* -mfdpic: which of the two sides an address moves with. R_ARM_RELATIVE leaves
+   that to where it lies, but the end of the last constant can be the first
+   variable's address, and one before an array lies anywhere. */
+static int fdpic_relative(TCCState *s1, ElfW_Rel *rel)
+{
+    ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + ELFW(R_SYM)(rel->r_info);
+    int type = ELFW(R_TYPE)(rel->r_info);
+
+    if (type == R_ARM_FUNCDESC_VALUE)
+        return type;
+    if (type == R_ARM_FUNCDESC || (s1->sections[sym->st_shndx]->sh_flags & SHF_WRITE))
+        return R_ARM_RELATIVE_DATA;
+    return R_ARM_RELATIVE_CODE;
+}
+
 static void pie_fill_relocs(TCCState *s1, Section *dyn)
 {
     int i;
@@ -3683,8 +3698,8 @@ static void pie_fill_relocs(TCCState *s1, Section *dyn)
         for_each_elem(sr, 0, rel, ElfW_Rel)
             if (pie_reloc(s1, rel)) {
                 out->r_offset = s->sh_addr + rel->r_offset;
-                out->r_info = ELFW(R_INFO)(0, ELFW(R_TYPE)(rel->r_info) == R_ARM_FUNCDESC_VALUE
-                    ? R_ARM_FUNCDESC_VALUE : R_RELATIVE);
+                out->r_info = ELFW(R_INFO)(0, s1->fdpic ? fdpic_relative(s1, rel)
+                    : R_RELATIVE);
                 ++out;
             }
     }

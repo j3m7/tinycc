@@ -245,7 +245,9 @@ static void relocate_fdpic(TCCState *s1, int sym_index, int type, unsigned char 
     case R_ARM_THM_GOT_BREL12:
     case R_ARM_THM_FUNCDESC_GOT:
         val = !attr ? 0 : type == R_ARM_THM_GOT_BREL12 ? attr->got_offset : attr->func_got;
-        if (!val || val > 4095)
+        if (!val)
+            tcc_error_noabort("'%s' has no entry in the table of addresses", name);
+        else if (val > 4095)
             tcc_error_noabort("the table of addresses is too long: '%s' is at %u, 4095 is the most", name, (unsigned)val);
         write16le(ptr + 2, (read16le(ptr + 2) & 0xf000) | (val & 0xfff));
         return;

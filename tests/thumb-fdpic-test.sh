@@ -12,6 +12,29 @@ for limit in 1024 0 8; do
     $t -stack-size=65536 "$k/lib/sos.o" "$k/lib/note.o" thumb-fdpic-test.o thumb-fdpic-test2.o "$k/lib/libc.a" "$k/lib/thumb-libtcc1.a" -o p$limit
     i=0; while [ $i -lt "$n" ]; do i=$((i + 1)); ${PYTHON:-python3} "$k/runelf.py" root p$limit > out 2>&1 && grep -q '^right' out || wrong "limit $limit: $(head -3 out)"; done
 done
+# stored addresses at the edges: behind the last constant, where the data can begin at once, before the first variable, and far outside
+cat > edge.c <<'C'
+#include <stdio.h>
+extern const int last[], *const last_end; extern const int *last_end2, *far_end; extern int *before, *far_before, *behind, *far_behind; extern int first[];
+int main(void)
+{
+    const int *p; int s = 0;
+    for (p = last; p != last_end; p++) s += *p;
+    printf("%d %d %d %d %d %d %d %d\n", s, (int)(last_end - last), (int)(last_end2 - last), (int)(far_end - last), (int)(first - before), (int)(first - far_before), (int)(behind - first), (int)(far_behind - first));
+    return 0;
+}
+C
+seen=0
+for n in 4 8 12 16 20 24 28 32; do
+    echo "const char pad[$n] = { 0 }; const int last[4] = { 1, 2, 3, 4 }; const int *const last_end = last + 4, *last_end2 = last + 4, *far_end = last + 90000;" > last.c
+    echo 'int first[2000] = { 1 }; int *before = first - 1, *far_before = first - 90000, *behind = first + 2000, *far_behind = first + 90000;' > first.c
+    # the linker puts the first file's variables first, the last one's constants last
+    $t -w -stack-size=65536 "$k/lib/sos.o" "$k/lib/note.o" first.c edge.c "$k/lib/libc.a" "$k/lib/thumb-libtcc1.a" last.c -o e$n || { wrong "edges, $n: no program"; continue; }
+    readelf -r e$n 2> /dev/null | awk '$2 == "00000017" { exit 1 }' || wrong "edges, $n: a side isn't said"
+    readelf -lW e$n 2> /dev/null | awk '$1 == "LOAD" { if (!e) e = $3 " " $6; else print e, $3 }' | { read -r a b c; [ $((a + b)) = $((c)) ]; } && seen=1
+    for gap in 0 4096 65536; do [ "$(GAP=$gap ${PYTHON:-python3} "$k/runelf.py" root e$n 2>&1 | head -1)" = "10 4 4 90000 1 90000 2000 90000" ] || wrong "edges, $n bytes before, distance $gap"; done
+done
+[ $seen = 1 ] || wrong "the data never begins where the code ends"
 readelf -hlSdr p1024 > shape 2> /dev/null
 grep -q 'OS/ABI:.*FDPIC' shape || wrong "OS/ABI"
 [ "$(grep -c '^  LOAD' shape)" = 2 ] || wrong "segments"
