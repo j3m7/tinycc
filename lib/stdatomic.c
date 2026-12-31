@@ -72,7 +72,9 @@ typedef __SIZE_TYPE__ size_t;
 ATOMIC_GEN(uint8_t, 1)
 ATOMIC_GEN(uint16_t, 2)
 ATOMIC_GEN(uint32_t, 4)
+#ifndef __thumb__ /* has no operations on 8 bytes to make these of */
 ATOMIC_GEN(uint64_t, 8)
+#endif
 
 /* uses alias to allow building with gcc/clang */
 #ifdef __TINYC__
