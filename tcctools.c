@@ -78,6 +78,8 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     char *buf, *shstr, *symtab, *strtab;
     int symtabsize = 0, strtabsize = 0;
     char *anames = NULL;
+    char *lnames = NULL; /* names of more than 15 characters: "name/\n" each */
+    int lnsize = 0;
     int *afpos = NULL;
     int istrlen, strpos = 0, fpos = 0, funccnt = 0, funcmax, hofs;
     char tfile[260], stmp[20];
@@ -148,30 +150,53 @@ no_ar:
 		goto no_ar;
 	    buf = tcc_malloc(fsize + 1);
 	    fread(buf, fsize, 1, fh);
-	    if (strcmp(arhdr.ar_name,"/") && strcmp(arhdr.ar_name,"/SYM64/")) {
+	    if (!strcmp(arhdr.ar_name, "//")) { /* the long names */
+		tcc_free(lnames);
+		lnames = tcc_malloc(fsize + 1);
+		memcpy(lnames, buf, fsize);
+		lnames[lnsize = fsize] = '\0';
+	    } else if (strcmp(arhdr.ar_name,"/") && strcmp(arhdr.ar_name,"/SYM64/")) {
 		if (e > p && e[-1] == '/')
 		    e[-1] = '\0';
+		name = arhdr.ar_name;
+		if (name[0] == '/' && isnum(name[1])) { /* its place there */
+		    unsigned long at = strtoul(name + 1, NULL, 10);
+		    if (at >= lnsize) {
+			tcc_free(buf);
+			goto no_ar;
+		    }
+		    name = lnames + at;
+		    for (p = name; *p && *p != '\n'; p++)
+			;
+		    if (p > name && p[-1] == '/')
+			p--;
+		    name = tcc_strdup(name);
+		    name[p - (lnames + at)] = '\0';
+		} else
+		    name = tcc_strdup(name);
 		/* tv not implemented */
 	        if (table || verbose)
-		    printf("%s%s\n", extract ? "x - " : "", arhdr.ar_name);
+		    printf("%s%s\n", extract ? "x - " : "", name);
 		/* a member lands in this directory only */
-		if (extract && (strpbrk(arhdr.ar_name, "/\\:") || !*arhdr.ar_name
-			|| !strcmp(arhdr.ar_name, ".") || !strcmp(arhdr.ar_name, ".."))) {
+		if (extract && (strpbrk(name, "/\\:") || !*name
+			|| !strcmp(name, ".") || !strcmp(name, ".."))) {
 		    fprintf(stderr, "tcc: ar: '%s' is no name for a file here\n",
-			arhdr.ar_name);
+			name);
 		    refused = 1;
 		} else if (extract) {
-		    if ((fo = fopen(arhdr.ar_name, "wb")) == NULL)
+		    if ((fo = fopen(name, "wb")) == NULL)
 		    {
 			fprintf(stderr, "tcc: ar: can't create file %s\n",
-				arhdr.ar_name);
+				name);
 		        tcc_free(buf);
+			tcc_free(name);
 			goto finish;
 		    }
 		    fwrite(buf, fsize, 1, fo);
 		    fclose(fo);
 		    /* ignore date/uid/gid/mode */
 		}
+		tcc_free(name);
 	    }
             if (fsize & 1)
                 fgetc(fh);
@@ -179,6 +204,7 @@ no_ar:
 	}
 	ret = refused ? 1 : 0;
 finish:
+	tcc_free(lnames);
 	if (fh)
 		fclose(fh);
 	return ret;
@@ -296,11 +322,19 @@ finish:
              name > file && name[-1] != '/' && name[-1] != '\\';
              --name);
         istrlen = strlen(name);
-        if (istrlen >= sizeof(arhdro.ar_name))
-            istrlen = sizeof(arhdro.ar_name) - 1;
         memset(arhdro.ar_name, ' ', sizeof(arhdro.ar_name));
-        memcpy(arhdro.ar_name, name, istrlen);
-        arhdro.ar_name[istrlen] = '/';
+        if (istrlen >= sizeof(arhdro.ar_name)) {
+            /* as in GNU ar: "/" and its place in the member "//" */
+            sprintf(stmp, "/%d", lnsize);
+            memcpy(arhdro.ar_name, stmp, strlen(stmp));
+            lnames = tcc_realloc(lnames, lnsize + istrlen + 2);
+            memcpy(lnames + lnsize, name, istrlen);
+            memcpy(lnames + lnsize + istrlen, "/\n", 2);
+            lnsize += istrlen + 2;
+        } else {
+            memcpy(arhdro.ar_name, name, istrlen);
+            arhdro.ar_name[istrlen] = '/';
+        }
         sprintf(stmp, "%-10d", fsize);
         memcpy(&arhdro.ar_size, stmp, 10);
         fwrite(&arhdro, sizeof(arhdro), 1, fo);
@@ -316,6 +350,11 @@ finish:
     fpos = 0;
     if ((hofs & 1)) // align
         hofs++, fpos = 1;
+    if (lnsize) {
+        if (lnsize & 1)
+            lnames = tcc_realloc(lnames, lnsize + 1), lnames[lnsize++] = '\n';
+        hofs += sizeof(arhdr) + lnsize;
+    }
     // write header
     fwrite(ARMAG, 8, 1, fh);
     // create an empty archive
@@ -333,6 +372,14 @@ finish:
     fwrite(anames, strpos, 1, fh);
     if (fpos)
         fwrite("", 1, 1, fh);
+    if (lnsize) {
+        memset(arhdr.ar_name, ' ', sizeof(arhdr.ar_name));
+        memcpy(arhdr.ar_name, "//", 2);
+        sprintf(stmp, "%-10d", lnsize);
+        memcpy(&arhdr.ar_size, stmp, 10);
+        fwrite(&arhdr, sizeof(arhdr), 1, fh);
+        fwrite(lnames, lnsize, 1, fh);
+    }
     // write objects
     fseek(fo, 0, SEEK_END);
     fsize = ftell(fo);
@@ -343,6 +390,7 @@ finish:
     tcc_free(buf);
     ret = 0;
 the_end:
+    tcc_free(lnames);
     if (anames)
         tcc_free(anames);
     if (afpos)

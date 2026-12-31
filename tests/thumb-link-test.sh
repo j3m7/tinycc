@@ -57,6 +57,15 @@ echo '__attribute__((section(".mine"))) int z1;' > z1.c; echo '__attribute__((se
 yes "a section without and with values" z1.o z2.o; yes "in the other order" z2.o z1.o
 # archives
 echo 'static int only;' > only.c; $t -B"$b" -c only.c; $t -ar rcs only.a only.o; [ "$($t -ar t only.a)" = only.o ] || { echo "WRONG: a member without global names is lost"; bad=1; }
+echo 'int l1(void) { return 1; }' > a_name_of_16_ch.c; echo 'int l2(void) { return 2; }' > a_much_longer_name_than_fits.c; echo 'int l3(void) { return 3; }' > a_much_longer_name_that_fits.c; echo 'int l1(void), l2(void), l3(void), opt(void); int all(void) { return l1() + l2() + l3() + opt(); }' > all.c
+ln="a_name_of_16_ch.o opt.o a_much_longer_name_than_fits.o a_much_longer_name_that_fits.o"; for f in $ln; do $t -B"$b" -c ${f%.o}.c; done; $t -ar rcs long.a $ln
+[ "$($t -ar t long.a | tr '\n' ' ')" = "$ln " ] || { echo "WRONG: long names: $($t -ar t long.a)"; bad=1; }
+yes "an archive with long names" all.c long.a; yes "all of it" all.c -Wl,-whole-archive long.a
+mkdir lx; (cd lx; $t -ar x ../long.a; for f in $ln; do cmp $f ../$f; done) || { echo "WRONG: long names, extracted"; bad=1; }
+if ar --version > /dev/null 2>&1; then
+    [ "$(ar t long.a | tr '\n' ' ')" = "$ln " ] || { echo "WRONG: long names, read by GNU ar"; bad=1; }
+    ar rcs gnu.a $ln; [ "$($t -ar t gnu.a | tr '\n' ' ')" = "$ln " ] || { echo "WRONG: long names of GNU ar"; bad=1; }
+fi
 python3 - <<'P'
 import struct
 def ar(name, *members):
@@ -64,7 +73,9 @@ def ar(name, *members):
         f.write(b"!<arch>\n")
         for n, d in members: f.write(b"%-16s%-12d%-6d%-6d%-8o%-10d`\n" % (n, 0, 0, 0, 0o644, len(d)) + d + b"\n" * (len(d) & 1))
 ar("m.a", (b"good.o/", b"x\n"), (b"../bad/", b"z\n"), (b"/tmp/x/", b"z\n"), (b"../", b"z\n"), (b"after.o/", b"y\n"))
+ar("m2.a", (b"//", b"../bad/\n"), (b"/0", b"z\n")); ar("m3.a", (b"//", b"x/\n"), (b"/900", b"z\n")); ar("m4.a", (b"/0", b"z\n"))
 P
 mkdir in; cd in; if "$t" -ar x ../m.a > ../log 2>&1; then echo "WRONG: names outside are accepted"; bad=1; fi
+for m in m2 m3 m4; do if "$t" -ar x ../$m.a > ../log 2>&1; then echo "WRONG: $m.a is accepted"; bad=1; fi; done
 [ "$(ls | tr '\n' ' ')" = "after.o good.o " ] && [ ! -e ../bad ] || { echo "WRONG: extracted $(ls . ..)"; bad=1; }
 cd /; rm -r "$d"; [ $bad = 0 ] && echo right; exit $bad
