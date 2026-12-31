@@ -916,9 +916,8 @@ version_add (TCCState *s1)
 /* catch .tbss also */
 static int IS_BSS(TCCState *s1, int ndx)
 {
-    return ndx == SHN_COMMON
-     || (ndx < s1->nb_sections
-         && s1->sections[ndx]->sh_type == SHT_NOBITS);
+    return ndx < s1->nb_sections
+        && s1->sections[ndx]->sh_type == SHT_NOBITS;
 }
 
 /* add an elf symbol : check if it is already defined and patch
@@ -968,15 +967,25 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
                 /* weak is ignored if already global */
             } else if (sym_bind == STB_WEAK && esym_bind == STB_WEAK) {
                 /* keep first-found weak definition, ignore subsequents */
-            } else if (sym_vis == STV_HIDDEN || sym_vis == STV_INTERNAL) {
-                /* ignore hidden symbols after */
             } else if (s->sh_flags & SHF_DYNSYM) {
                 /* we accept that two DLL define the same symbol */
-            } else if (!IS_BSS(s1, shndx) && IS_BSS(s1, esym->st_shndx)) {
-                /* data symbol gets precedence over common/bss */
+            } else if (shndx == SHN_COMMON && esym->st_shndx == SHN_COMMON) {
+                /* the larger one, and the larger alignment, which is the value */
+                if (size > esym->st_size)
+                    esym->st_size = size;
+                if (value > esym->st_value)
+                    esym->st_value = value;
+            } else if (esym->st_shndx == SHN_COMMON) {
+                /* definition gets precedence over common */
                 goto do_patch;
-            } else if (IS_BSS(s1, shndx)) {
-                /* data symbol keeps precedence over common/bss */
+            } else if (shndx == SHN_COMMON) {
+                /* definition keeps precedence over common */
+            } else if (IS_BSS(s1, esym->st_shndx) && size >= esym->st_size) {
+                /* the same for a variable without value, when all of it is
+                   in the other definition */
+                goto do_patch;
+            } else if (IS_BSS(s1, shndx) && size <= esym->st_size) {
+                /* the same the other way round */
 	    } else if (esym->st_other & ST_ASM_SET) {
 		/* If the existing symbol came from an asm .set
 		   we can override.  */
