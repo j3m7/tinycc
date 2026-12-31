@@ -73,7 +73,7 @@ OBJ-arm-vfp = $(OBJ-arm)
 OBJ-arm-eabi = $(OBJ-arm)
 OBJ-arm-eabihf = $(OBJ-arm)
 OBJ-arm-wince = $(ARM_O) $(WIN_O)
-OBJ-thumb = thumb-rt.o thumb-mem.o thumb.o thumb-atomic.o stdatomic.o builtin.o $(LIN_O)
+OBJ-thumb = thumb-rt.o thumb-dbl.o thumb-mem.o thumb.o thumb-atomic.o stdatomic.o builtin.o $(LIN_O)
 OBJ-riscv64 = $(RISCV64_O) armflush.o $(LIN_O)
 
 OBJ-extra = $(filter $(EXTRA_O),$(OBJ-$T))
