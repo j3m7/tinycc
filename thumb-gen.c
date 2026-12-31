@@ -354,14 +354,13 @@ static void vmem(int load, int dbl, int d, int rn, int off)
     ot(t2_vmem(load, dbl, r, T2_LR, 0));
 }
 
-/* The FPU loads and stores at multiples of 4 only. A member of a packed
-   structure goes through a core register, which can be anywhere. */
+/* The FPU loads and stores at multiples of 4 only and faults elsewhere (the
+   Armv8-M manual has them as MemA[]). A core register's LDR and STR can go
+   anywhere. */
 static void vmem_unaligned(int load, int dbl, int d, int rn, int off)
 {
     int i, t = rn == T2_LR ? IP : T2_LR;
 
-    if (t == IP) /* may have a value in it */
-        ot(t2_mem_wb(T2_STR, 1, IP, T2_SP, -4));
     if (t2_mem_imm(T2_LDR, 0, rn, off) == T2_NO || t2_mem_imm(T2_LDR, 0, rn, off + 4) == T2_NO) {
         if (rn != T2_LR) {
             add_const(T2_LR, rn, off);
@@ -370,6 +369,13 @@ static void vmem_unaligned(int load, int dbl, int d, int rn, int off)
         }
         add_const(rn, rn, off), off = 0;
     }
+    if (t == IP && load && !dbl) { /* the address isn't needed any more */
+        ot(t2_mem_imm(T2_LDR, rn, rn, off));
+        ot(t2_vmov_core(0, d * 2, rn));
+        return;
+    }
+    if (t == IP) /* may have a value in it */
+        ot(t2_mem_wb(T2_STR, 1, IP, T2_SP, -4));
     for (i = 0; i <= dbl; i++) {
         if (load) {
             ot(t2_mem_imm(T2_LDR, t, rn, off + 4 * i));
@@ -491,6 +497,17 @@ static void load_int(int rd, SValue *sv)
         tcc_error("load unimplemented!");
 }
 
+/* A load or store of a float. Where the address comes from a pointer it isn't
+   known to be a multiple of 4: that it leads into a packed structure is
+   forgotten as soon as the pointer is put aside. */
+static void vmem_sv(int load, int r, SValue *sv)
+{
+    int off, base = lval_base(sv, &off), v = sv->r & VT_VALMASK;
+    int aligned = v == VT_LOCAL ? !(off & 3) : v == VT_CONST && !(sv->r & VT_UNALIGNED);
+
+    (aligned ? vmem : vmem_unaligned)(load, is_dbl(sv->type.t), vfpr(r), base, off);
+}
+
 static void store_int(int rt, SValue *sv)
 {
     int base, off;
@@ -502,15 +519,13 @@ static void store_int(int rt, SValue *sv)
 /* load 'r' from value 'sv' */
 void load(int r, SValue *sv)
 {
-    int v = sv->r & VT_VALMASK, base, off;
+    int v = sv->r & VT_VALMASK;
 
     if (!is_float(sv->type.t))
         load_int(intr(r), sv);
-    else if (sv->r & VT_LVAL) {
-        base = lval_base(sv, &off);
-        (sv->r & VT_UNALIGNED ? vmem_unaligned : vmem)
-            (1, is_dbl(sv->type.t), vfpr(r), base, off);
-    } else if (v < VT_CONST)
+    else if (sv->r & VT_LVAL)
+        vmem_sv(1, r, sv);
+    else if (v < VT_CONST)
         vmov(is_dbl(sv->type.t), vfpr(r), vfpr(v));
     else
         tcc_error("load unimplemented!");
@@ -519,17 +534,12 @@ void load(int r, SValue *sv)
 /* store register 'r' in lvalue 'v' */
 void store(int r, SValue *sv)
 {
-    int base, off;
-
     if (!(sv->r & VT_LVAL) && sv->r != VT_LOCAL)
         tcc_error("store unimplemented");
     if (!is_float(sv->type.t))
         store_int(intr(r), sv);
-    else {
-        base = lval_base(sv, &off);
-        (sv->r & VT_UNALIGNED ? vmem_unaligned : vmem)
-            (0, is_dbl(sv->type.t), vfpr(r), base, off);
-    }
+    else
+        vmem_sv(0, r, sv);
 }
 
 static void gadd_sp(int val)
