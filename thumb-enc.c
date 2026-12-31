@@ -159,6 +159,22 @@ static uint32_t t2_mla(int sub, int rd, int rn, int rm, int ra)
     return T2(0xfb00 | rn, ra << 12 | rd << 8 | (sub ? 0x10 : 0) | rm);
 }
 
+/* The upper word of (ra << 32) + rn * rm, or - rn * rm, of signed numbers, rounded or not */
+static uint32_t t2_smmla(int sub, int round, int rd, int rn, int rm, int ra)
+{
+    if (!T2_REG(rd) || !T2_REG(rn) || !T2_REG(rm) || !T2_REG(ra))
+        return T2_NO;
+    return T2((sub ? 0xfb60 : 0xfb50) | rn, ra << 12 | rd << 8 | (round ? 0x10 : 0) | rm);
+}
+
+/* the upper word of rn * rm */
+static uint32_t t2_smmul(int round, int rd, int rn, int rm)
+{
+    if (!T2_REG(rd) || !T2_REG(rn) || !T2_REG(rm))
+        return T2_NO;
+    return T2(0xfb50 | rn, 0xf000 | rd << 8 | (round ? 0x10 : 0) | rm);
+}
+
 /* hi:lo = rn * rm, or hi:lo += rn * rm */
 static uint32_t t2_mull(int is_unsigned, int add, int lo, int hi, int rn, int rm)
 {

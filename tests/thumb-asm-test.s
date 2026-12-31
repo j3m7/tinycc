@@ -96,6 +96,12 @@ first:
     umull r0, r1, r2, r3
     smlal r0, r1, r2, r3
     umlal r0, r1, r2, r3
+    smmla r0, r1, r2, r3
+    smmlar r8, r9, r10, r12
+    smmls r0, r1, r2, r3
+    smmlsr r2, r2, r1, r2
+    smmul r0, r1, r2
+    smmulr r8, lr, r12
     sxtb.w r0, r1
     sxth.w r0, r9
     uxtb.w r0, r1

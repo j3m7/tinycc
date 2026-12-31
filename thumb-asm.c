@@ -45,6 +45,7 @@ enum {
     I_DIV,    /* rd, {rn,} rm */
     I_MLA,    /* rd, rn, rm, ra */
     I_MULL,   /* rdlo, rdhi, rn, rm */
+    I_SMM,    /* rd, rn, rm{, ra} */
     I_EXTEND, /* rd, rm */
     I_BFX,    /* rd, rn, #lsb, #width */
     I_BFI,    /* rd, rn, #lsb, #width */
@@ -125,6 +126,12 @@ static const struct insn {
     { "umull", I_MULL, 1 },
     { "smlal", I_MULL, 2 },
     { "umlal", I_MULL, 3 },
+    { "smmla", I_SMM, 0 },
+    { "smmlar", I_SMM, 1 },
+    { "smmls", I_SMM, 2 },
+    { "smmlsr", I_SMM, 3 },
+    { "smmul", I_SMM, 4 },
+    { "smmulr", I_SMM, 5 },
     { "sxtb", I_EXTEND, 1 },
     { "sxth", I_EXTEND, 0 },
     { "uxtb", I_EXTEND, 3 },
@@ -606,6 +613,16 @@ static uint32_t asm_insn(const struct insn *in, int s, int cond)
         if ((in->form & 0xff) == I_MLA)
             return t2_mla(op, a, b, c, d);
         return t2_mull(op & 1, op >> 1, a, b, c, d);
+    case I_SMM:
+        a = asm_reg();
+        asm_comma();
+        b = asm_reg();
+        asm_comma();
+        c = asm_reg();
+        if (op & 4)
+            return t2_smmul(op & 1, a, b, c);
+        asm_comma();
+        return t2_smmla(op >> 1, op & 1, a, b, c, asm_reg());
     case I_EXTEND:
         a = asm_reg();
         asm_comma();

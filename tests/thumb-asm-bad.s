@@ -26,6 +26,8 @@ unknown instruction 'cmps'|cmps r0, r1
 'svc' has no form for these operands|svc #256
 'lsl' has no form for these operands|lsl r0, r1, #32
 'bfi' has no form for these operands|bfi r0, r1, #30, #3
+'smmlar' has no form for these operands|smmlar r0, r1, r2, pc
+'smmulr' has no form for these operands|smmulr sp, r1, r2
 'movw' has no form for these operands|movw r0, #65536
 'vldr' has no form for these operands|vldr s0, [r0, #2]
 'vmov' has no form for these operands|vmov d0, s1

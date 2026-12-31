@@ -152,9 +152,13 @@ static void multiply_and_bits(void)
                 form(t2_mul(d, n, m), "mul.w %s, %s, %s", reg[d], reg[n], reg[m]);
                 form(t2_div(0, d, n, m), "sdiv %s, %s, %s", reg[d], reg[n], reg[m]);
                 form(t2_div(1, d, n, m), "udiv %s, %s, %s", reg[d], reg[n], reg[m]);
+                for (u = 0; u < 2; u++)
+                    form(t2_smmul(u, d, n, m), "smmul%s %s, %s, %s", u ? "r" : "", reg[d], reg[n], reg[m]);
                 for (a = 0; a < 15; a++) {
                     form(t2_mla(0, d, n, m, a), "mla %s, %s, %s, %s", reg[d], reg[n], reg[m], reg[a]);
                     form(t2_mla(1, d, n, m, a), "mls %s, %s, %s, %s", reg[d], reg[n], reg[m], reg[a]);
+                    for (u = 0; u < 4; u++)
+                        form(t2_smmla(u >> 1, u & 1, d, n, m, a), "smml%c%s %s, %s, %s, %s", "as"[u >> 1], u & 1 ? "r" : "", reg[d], reg[n], reg[m], reg[a]);
                     for (u = 0; u < 2; u++) {
                         form(t2_mull(u, 0, d, n, m, a), "%cmull %s, %s, %s, %s", "su"[u], reg[d], reg[n], reg[m], reg[a]);
                         form(t2_mull(u, 1, d, n, m, a), "%cmlal %s, %s, %s, %s", "su"[u], reg[d], reg[n], reg[m], reg[a]);
