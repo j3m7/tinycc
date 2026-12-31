@@ -42,6 +42,10 @@
 /* number of available registers */
 #define NB_REGS            13
 
+/* The compiler counts places in a frame from the saved r7 and lr; r7 itself
+   points this far below them. */
+#define FP_TO 96
+
 /* a register can belong to several classes. The classes must be
    sorted from more general to more precise (see gv2() code which does
    assumptions on it). */
@@ -150,7 +154,6 @@ ST_DATA const int reg_classes[NB_REGS] = {
    reach r0 to r7 only, and up to 124 bytes above. So it points below the frame's
    middle: a place at x from there, as the compiler counts, is at FP_TO + x. */
 #define FP 7
-#define FP_TO 96
 #define IP 12
 
 static int func_sub_sp_offset; /* where the frame's size is written later */
@@ -320,7 +323,7 @@ static void ot(uint32_t x)
         return;
     }
     dp = ((a & 0xfa00) == 0xf000 && !(x & 0x8000)) || (a & 0xfe00) == 0xea00;
-    s = ((dp || (a & 0xff80) == 0xfa00) && a >> 4 & 1) || x == T2_VMRS;
+    s = ((dp || ((a & 0xff80) == 0xfa00 && (a & 15) != 15)) && a >> 4 & 1) || x == T2_VMRS;
     if ((dp && (op == T2_ADC || op == T2_SBC)) || ((x & ~0xffu) == 0xbf00 && x & 15))
         flags_use();
     else if (flags == FLAGS_USED && !it_left_gen)

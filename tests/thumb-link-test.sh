@@ -47,6 +47,11 @@ size() { $t -B"$b" -nostdlib -o p start.S "$@" > log 2>&1 && grep -c opt p; }
 [ "$(size -g wk.c opt.a)" = "$(size -g wk.c)" ] || { echo "WRONG: a weak name takes a member out of an archive"; bad=1; }
 no "a name wanted by one file, and weakly by the next" "unresolved reference to 'opt'" st.c wk.c; no "in the other order" "unresolved reference to 'opt'" wk.c st.c
 yes "with the archive" st.c wk.c opt.a; yes "in the other order" wk.c st.c opt.a
+# jumps to a weak name that nobody has go on behind them
+printf '.syntax unified\n.thumb\n.text\n.weak gone\n.global j\n.type j, %%function\nj: bl gone\n b.w gone\n beq.w gone\n bx lr\n' > wj.S
+if $t -B"$b" -nostdlib -o wj start.S wj.S > log 2>&1; then
+    [ "$(od -An -v -tx1 wj | tr -d ' \n' | grep -c 'aff30080aff30080aff300807047')" = 1 ] || { echo "WRONG: jumps to a weak name that isn't there"; bad=1; }
+else echo "WRONG: jumps to a weak name are refused: $(cat log)"; bad=1; fi
 # a named section, first without values
 echo '__attribute__((section(".mine"))) int z1;' > z1.c; echo '__attribute__((section(".mine"))) int z2 = 5;' > z2.c; $t -B"$b" -c z1.c; $t -B"$b" -c z2.c
 yes "a section without and with values" z1.o z2.o; yes "in the other order" z2.o z1.o

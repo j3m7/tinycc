@@ -114,6 +114,7 @@ static struct scope {
     struct scope *prev;
     struct { int loc, locorig, num; } vla;
     struct { Sym *s; int n; } cl;
+    Sym *gotos; /* pending_gotos at its start */
     int *bsym, *csym;
     Sym *lstk, *llstk;
 } *cur_scope, *loop_scope, *root_scope;
@@ -135,6 +136,8 @@ static void block(int flags);
 
 static void gen_cast(CType *type);
 static void gen_cast_s(int t);
+static void read_volatile(void);
+static void vpop_unused(void);
 static inline CType *pointed_type(CType *type);
 static int type_qualifiers(CType *type);
 static void parse_btype_qualify(CType *type, int qualifiers);
@@ -2436,7 +2439,7 @@ static void gen_opic(int op)
                     (op == TOK_SHL || op == TOK_SHR || op == TOK_SAR)) ||
                    (l1 == -1 && op == TOK_SAR))) {
             /* treat (0 << x), (0 >> x) and (-1 >> x) as constant */
-            vpop();
+            vpop_unused();
         } else if (c2 && ((l2 == 0 && (op == '&' || op == '*')) ||
                           (op == '|' &&
                             (l2 == -1 || (l2 == 0xFFFFFFFF && t2 != VT_LLONG))) ||
@@ -2445,6 +2448,7 @@ static void gen_opic(int op)
             if (l2 == 1)
                 vtop->c.i = 0;
             vswap();
+            read_volatile();
             vtop--;
         } else if (c2 && (((op == '*' || op == '/' || op == TOK_UDIV ||
                           op == TOK_PDIV) &&
@@ -3307,8 +3311,8 @@ static void gen_cast(CType *type)
     int sbt, dbt, sf, df, c;
     int dbt_bt, sbt_bt, ds, ss, bits, trunc;
 
-    if ((type->t & VT_BTYPE) == VT_VOID)
-        read_volatile();
+    /* all of it, whatever is left after the cast */
+    read_volatile();
 
     /* special delayed cast for char/short */
     if (vtop->r & VT_MUSTCAST)
@@ -3843,6 +3847,8 @@ ST_FUNC void vstore(void)
 
         /* save lvalue as expression result (example: s.b = s.a = n;) */
         vdup(), vtop[-1] = vtop[-2];
+        /* not read again if nobody wants it (C11 6.5.16, footnote 111) */
+        vtop[-2].type.t &= ~VT_VOLATILE;
 
         bit_pos = BIT_POS(ft);
         bit_size = BIT_SIZE(ft);
@@ -6067,6 +6073,10 @@ ST_FUNC void unary(void)
 #endif
                 mk_pointer(&vtop->type);
                 indir();                    /* -> parent frame */
+#ifdef TCC_TARGET_THUMB
+                vpushi(FP_TO);              /* r7 is below it */
+                gen_op('+');
+#endif
             }
             if (tok1 == TOK_builtin_return_address) {
                 // assume return address is just above frame pointer on stack
@@ -7186,6 +7196,37 @@ static void end_switch(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* VLA */
+
+static void vla_restore(int loc)
+{
+    if (loc)
+        gen_vla_sp_restore(loc);
+}
+
+static void vla_leave(struct scope *o)
+{
+    struct scope *c = cur_scope, *v = NULL;
+    for (; c != o && c; c = c->prev)
+      if (c->vla.num)
+        v = c;
+    if (v)
+      vla_restore(v->vla.locorig);
+}
+
+/* The stack pointer from before the first array of variable length of this
+   scope and those around it, as it was saved, or 0 */
+static int vla_outermost(void)
+{
+    struct scope *c;
+    int l = 0;
+    for (c = cur_scope; c; c = c->prev)
+        if (c->vla.num)
+            l = c->vla.locorig;
+    return l;
+}
+
+/* ------------------------------------------------------------------------- */
 /* __attribute__((cleanup(fn))) */
 
 /* protect symbol lvalues from further modification  */
@@ -7203,9 +7244,8 @@ static void save_lvalues(void)
     }
 }
 
-static void try_call_scope_cleanup(Sym *stop)
+static void try_call_cleanup(Sym *cls, Sym *stop)
 {
-    Sym *cls = cur_scope->cl.s;
     for (; cls != stop; cls = cls->next) {
 	Sym *fs = cls->cleanup_func;
 	Sym *vs = cls->cleanup_sym;
@@ -7219,6 +7259,11 @@ static void try_call_scope_cleanup(Sym *stop)
     }
 }
 
+
+static void try_call_scope_cleanup(Sym *stop)
+{
+    try_call_cleanup(cur_scope->cl.s, stop);
+}
 
 static void try_call_cleanup_goto(Sym *cleanupstate)
 {
@@ -7240,22 +7285,61 @@ static void try_call_cleanup_goto(Sym *cleanupstate)
     try_call_scope_cleanup(cc);
 }
 
-/* call 'func' for each __attribute__((cleanup(func))) */
-static void block_cleanup(struct scope *o)
+/* Loads the value on the stack now, or copies it if it's a structure: the
+   place it lies in is about to go */
+static void save_value(void)
+{
+    int bt = vtop->type.t & VT_BTYPE, size, align;
+
+    if (!(vtop->r & VT_LVAL) || (vtop->type.t & VT_ARRAY)
+        || bt == VT_VOID || bt == VT_FUNC)
+        return;
+    if (bt != VT_STRUCT) {
+        gv(RC_TYPE(vtop->type.t));
+        return;
+    }
+    size = type_size(&vtop->type, &align);
+    if (size < 0)
+        return;
+    loc = (loc - size) & -align;
+    vset(&vtop->type, VT_LOCAL | VT_LVAL, loc);
+    vpushv(vtop - 1);
+    vtop[-2] = vtop[-1];
+    vstore();
+    vpop();
+}
+
+/* Leaves the scope for 'o', the one around it: calls 'func' for each
+   __attribute__((cleanup(func))) and then gives the memory of variable
+   length arrays back, in this order, as 'func' may use them. The same for
+   each goto from here to a label that isn't known yet: it goes by a place
+   here that does it. */
+static void block_leave(struct scope *o)
 {
     int jmp = 0;
-    Sym *g, **pg;
-    for (pg = &pending_gotos; (g = *pg) && g->c > o->cl.n;) {
+    Sym *g, *cls, **pg;
+    for (pg = &pending_gotos; (g = *pg) != cur_scope->gotos;) {
         if (g->cleanup_label->r & LABEL_FORWARD) {
             Sym *pcl = g->next;
-            if (!jmp)
-                jmp = gjmp(0);
-            gsym(pcl->jnext);
-            try_call_scope_cleanup(o->cl.s);
-            pcl->jnext = gjmp(0);
-            if (!o->cl.n)
+            /* not the variables that were declared behind the goto */
+            for (cls = cur_scope->cl.s; cls && (cls->v & ~SYM_FIELD) > g->c;)
+                cls = cls->next;
+            if (g->c > o->cl.n || (g->type.t && !o->vla.loc)) {
+                if (!jmp)
+                    jmp = gjmp(0);
+                gsym(pcl->jnext);
+                if (g->c > o->cl.n) {
+                    try_call_cleanup(cls, o->cl.s);
+                    g->c = o->cl.n;
+                }
+                if (g->type.t && !o->vla.loc) {
+                    vla_restore(g->type.t);
+                    g->type.t = 0;
+                }
+                pcl->jnext = gjmp(0);
+            }
+            if (!g->c && !g->type.t)
                 goto remove_pending;
-            g->c = o->cl.n;
             pg = &g->prev;
         } else {
     remove_pending:
@@ -7265,25 +7349,7 @@ static void block_cleanup(struct scope *o)
     }
     gsym(jmp);
     try_call_scope_cleanup(o->cl.s);
-}
-
-/* ------------------------------------------------------------------------- */
-/* VLA */
-
-static void vla_restore(int loc)
-{
-    if (loc)
-        gen_vla_sp_restore(loc);
-}
-
-static void vla_leave(struct scope *o)
-{
-    struct scope *c = cur_scope, *v = NULL;
-    for (; c != o && c; c = c->prev)
-      if (c->vla.num)
-        v = c;
-    if (v)
-      vla_restore(v->vla.locorig);
+    vla_leave(o);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -7296,6 +7362,7 @@ static void new_scope(struct scope *o)
     o->prev = cur_scope;
     cur_scope = o;
     cur_scope->vla.num = 0;
+    cur_scope->gotos = pending_gotos;
 
     /* record local declaration stack position */
     o->lstk = local_stack;
@@ -7305,10 +7372,10 @@ static void new_scope(struct scope *o)
 
 static void prev_scope(struct scope *o, int is_expr)
 {
-    vla_leave(o->prev);
-
-    if (o->cl.s != o->prev->cl.s)
-        block_cleanup(o->prev);
+    /* the value of a statement expression may lie in such an array */
+    if (is_expr && o->vla.num)
+        save_value();
+    block_leave(o->prev);
 
     if (debug_modes)
         tcc_debug_end_scope(o->lstk, !is_expr);
@@ -7486,6 +7553,8 @@ again:
             tcc_warning("'return' with no value");
             b = 0;
         }
+        if (b && (cur_scope->cl.s || cur_scope->vla.loc))
+            save_value();
         leave_scope(root_scope);
         if (b)
             gfunc_return(&func_vt);
@@ -7647,9 +7716,11 @@ again:
         goto block_after_label;
 
     } else if (t == TOK_GOTO) {
-        vla_restore(cur_scope->vla.locorig);
+        /* The arrays of variable length stay alive when the label is in
+           their scope: so the stack pointer is set only on the way out. */
         if (tok == '*' && gnu_ext) {
-            /* computed goto */
+            /* computed goto: may leave the scope or not, and so gives
+               nothing back (nor does GCC) */
             next();
             gexpr();
             if ((vtop->type.t & VT_BTYPE) != VT_PTR)
@@ -7666,8 +7737,10 @@ again:
 
 	    if (s->r & LABEL_FORWARD) {
 		/* start new goto chain for cleanups, linked via label->next */
-		if (cur_scope->cl.s && !nocode_wanted) {
-                    sym_push2(&pending_gotos, SYM_FIELD, 0, cur_scope->cl.n);
+		if ((cur_scope->cl.s || cur_scope->vla.loc) && !nocode_wanted) {
+                    /* (the 'type' is what vla_restore() wants when it leaves
+                       the last scope with such an array, or 0) */
+                    sym_push2(&pending_gotos, SYM_FIELD, vla_outermost(), cur_scope->cl.n);
                     pending_gotos->cleanup_label = s;
                     s = sym_push2(&s->next, SYM_FIELD, 0, 0);
                     pending_gotos->next = s;
@@ -7675,6 +7748,8 @@ again:
 		s->jnext = gjmp(s->jnext);
 	    } else {
 		try_call_cleanup_goto(s->cleanupstate);
+		if (!s->a.labelvla) /* else the label does it */
+		    vla_restore(vla_outermost());
 		gjmp_addr(s->jind);
 	    }
 	    next();
@@ -7708,6 +7783,7 @@ again:
             }
             s->jind = gind();
             s->cleanupstate = cur_scope->cl.s;
+            s->a.labelvla = cur_scope->vla.loc != 0;
 
     block_after_label:
             /* Accept attributes after labels (e.g. 'unused') */

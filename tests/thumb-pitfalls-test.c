@@ -50,8 +50,14 @@ static int weak_there(void) { extern int not_there(int) __attribute__((weak)); r
 #define UINT(x) _Generic((x), unsigned int: 1, default: 0)
 static wchar_t ws[] = L"a\xfffffff0";
 
+/* the frames of callers */
+static void * __attribute__((noinline)) up(void) { return __builtin_frame_address(1); }
+static void * __attribute__((noinline)) back_to(int l) { return l ? __builtin_return_address(1) : 0; }
+
 int main(void)
 {
+    OK("frame of the caller", up() == __builtin_frame_address(0));
+    OK("return address of the caller", back_to(1) == __builtin_return_address(0));
     OK("wchar_t", UINT(ws[0]) && UINT(L'a') && UINT(*L"a") && (wchar_t)-1 > 0 && L'\xffffffff' > 0 && ws[1] == 0xfffffff0u && sizeof ws == 12);
     OK("WCHAR_MAX", WCHAR_MAX == (wchar_t)-1 && WCHAR_MIN == 0);
     struct b1 a = f1(); struct b2 b = f2(); struct b3 c = f3(); struct h1 h = fh(); volatile int v = 5; int (*volatile fp)(int) = plus1; int i; uint64_t s;

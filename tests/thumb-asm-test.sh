@@ -33,6 +33,12 @@ for f in "map.o t d t" "map2.o t" "map3.o t d t"; do
     [ "$have" = "$(shift; echo "$*") " ] || { echo "marks in $1: $have"; bad=1; }
 done
 
+# the distance to a function has the Thumb bit, from its own section and from another (AAELF32, R_ARM_REL32: ((S + A) | T) - P)
+printf '.text\n nop\n.type fn, %%function\nfn: bx lr\n.align 2\n.word fn - .\nl: nop\n nop\n.word l - .\n.data\n.word fn - .\n' > "$out/rel.s"
+"$tcc" -c "$out/rel.s" -o "$out/rel.o"
+have=$("${READELF:-arm-none-eabi-readelf}" -rW "$out/rel.o" | grep -c 'R_ARM_REL32.*fn')
+[ "$have" = 2 ] || { echo "a distance to a function: $have of 2 left to the linker"; bad=1; }
+
 while IFS='|' read -r message text; do
     printf '\t.text\n\t%s\n' "$text" > "$out/bad.s"
     if said=$("$tcc" -c "$out/bad.s" -o "$out/bad.o" 2>&1); then

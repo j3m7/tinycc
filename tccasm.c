@@ -311,6 +311,8 @@ static void asm_expr_logic(TCCState *s1, ExprValue *pe)
     }
 }
 
+static int asm_in_word; /* the expression is for .word */
+
 static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
 {
     int op;
@@ -345,7 +347,14 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
 		if (!esym2)
 		    goto cannot_relocate;
 		if (esym1 && esym1->st_shndx == esym2->st_shndx
-		    && esym1->st_shndx != SHN_UNDEF) {
+		    && esym1->st_shndx != SHN_UNDEF
+#ifdef TCC_TARGET_THUMB
+		    /* '.word function - .': the linker adds the Thumb bit */
+		    && !(asm_in_word && ELFW(ST_TYPE)(esym1->st_info) == STT_FUNC
+			 && e2.v == ind
+			 && e2.sym == asm_section_sym(s1, cur_text_section))
+#endif
+		    ) {
 		    /* we also accept defined symbols in the same section */
 		    pe->v += (int)(esym1->st_value - esym2->st_value);
 		    pe->sym = NULL;
@@ -637,7 +646,9 @@ static void asm_parse_directive(TCCState *s1, int global)
         next();
         for(;;) {
             ExprValue e;
+            asm_in_word = size == 4;
             asm_expr(s1, &e);
+            asm_in_word = 0;
             if (sec->sh_type != SHT_NOBITS) {
                 if (size == 4) {
                     gen_expr32(&e);

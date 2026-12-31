@@ -402,6 +402,11 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
         case R_ARM_THM_JUMP19:
             {
                 int hi = read16le(ptr), lo = read16le(ptr + 2), x;
+                if (sym->st_shndx == SHN_UNDEF) { /* weak: as above */
+                    write16le(ptr, 0xf3af); /* nop.w */
+                    write16le(ptr+2, 0x8000);
+                    return;
+                }
                 x = (hi >> 10 & 1) << 20 | (lo >> 11 & 1) << 19 | (lo >> 13 & 1) << 18
                     | (hi & 0x3f) << 12 | (lo & 0x7ff) << 1;
                 x = (x ^ 0x100000) - 0x100000;
