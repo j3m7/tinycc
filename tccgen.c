@@ -3803,7 +3803,7 @@ ST_FUNC void vstore(void)
             /* type size */
             vpushi(size);
             /* Use memmove, rather than memcpy, as dest and src may be same: */
-#ifdef TCC_ARM_EABI
+#if defined TCC_ARM_EABI && !defined TCC_TARGET_THUMB /* has only one */
             if(!(align & 7))
                 vpush_helper_func(TOK_memmove8);
             else if(!(align & 3))
@@ -4297,16 +4297,20 @@ static void struct_layout(CType *type, AttributeDef *ad)
 
             /* pragma pack overrides align if lesser and packs bitfields always */
             if (pragma_pack) {
+                /* a bit-field's type counts for the struct also when packed */
+                if (packed && bit_size > 0)
+                    type_size(&f->type, &align);
                 packed = 1;
                 if (pragma_pack < align)
                     align = pragma_pack;
-                /* in pcc mode pragma pack also overrides individual align */
+                /* in pcc mode pragma pack also limits individual align */
                 if (pcc && pragma_pack < a)
-                    a = 0;
+                    a = pragma_pack;
             }
         }
-        /* some individual align was specified */
-        if (a)
+        /* some individual align was specified; in pcc mode it can only raise
+           the alignment, which "packed" has made 1 where it applies */
+        if (a > align || (a && !pcc))
             align = a;
 
         if (IS_UNION(type->ref->type.t)) {
@@ -4341,14 +4345,21 @@ static void struct_layout(CType *type, AttributeDef *ad)
             new_field:
 		    c = (c + ((bit_pos + 7) >> 3) + align - 1) & -align;
 		    bit_pos = 0;
-                } else if (f->a.aligned) {
-                    goto new_field;
-                } else if (!packed) {
-                    int a8 = align * 8;
-	            int ofs = ((c * 8 + bit_pos) % a8 + bit_size + a8 - 1) / a8;
+                } else if (!packed || a) {
+                    int a8, ofs;
+                    if (a) {
+                        /* starts at a multiple of what was asked for */
+                        c = (c + ((bit_pos + 7) >> 3) + a - 1) & -a;
+                        bit_pos = 0;
+                    }
+                    if (packed)
+                        goto placed;
+                    a8 = align * 8;
+	            ofs = ((c * 8 + bit_pos) % a8 + bit_size + a8 - 1) / a8;
                     if (ofs > size / align)
                         goto new_field;
                 }
+            placed:
 
                 /* in pcc mode, long long bitfields have type int if they fit */
                 if (size == 8 && bit_size <= 32)
@@ -4361,10 +4372,10 @@ static void struct_layout(CType *type, AttributeDef *ad)
 		/* In PCC layout named bit-fields influence the alignment
 		   of the containing struct using the base types alignment,
 		   except for packed fields (which here have correct align).  */
-		if (f->v & SYM_FIRST_ANOM
-                    // && bit_size // ??? gcc on ARM/rpi does that
-                    )
+#ifndef TCC_ARM_EABI /* there the unnamed ones do too: AAPCS, 8.1.8 */
+		if (f->v & SYM_FIRST_ANOM)
 		    align = 1;
+#endif
 
 	    } else {
 		bt = f->type.t & VT_BTYPE;
@@ -6276,7 +6287,8 @@ special_math_val:
             type_size(&vtop->type, &type_align);
             type_size(&s->type, &align);
             unaligned = align > 1
-                && (type_align < align || (cumofs & (align - 1)));
+                && (type_align < align || (cumofs & (align - 1))
+                    || (vtop->r & VT_UNALIGNED));
             /* add field offset to pointer */
             gaddrof();
             vtop->type = char_pointer_type; /* change type to 'char *' */
