@@ -1869,6 +1869,10 @@ static void add_init_array_defines(TCCState *s1, const char *section_name)
     if (!s || !(s->sh_flags & SHF_ALLOC)) {
         end_offset = 0;
         s = text_section;
+#ifdef TCC_TARGET_THUMB
+        if (s1->fdpic)
+            s = data_section; /* an empty list, on the side where it is looked for */
+#endif
     } else {
         end_offset = s->data_offset;
     }
@@ -1878,12 +1882,27 @@ static void add_init_array_defines(TCCState *s1, const char *section_name)
     set_global_sym(s1, buf, s, end_offset);
 }
 
+#ifdef TCC_TARGET_THUMB
+/* the section for a small variable, near r9 */
+ST_FUNC Section *small_section(TCCState *s1, int has_init)
+{
+    const char *name = has_init ? ".sdata" : ".sbss";
+    Section *s = have_section(s1, name);
+    return s ? s : new_section(s1, name, has_init ? SHT_PROGBITS : SHT_NOBITS, SHF_ALLOC | SHF_WRITE);
+}
+#endif
+
 ST_FUNC void add_array (TCCState *s1, const char *sec, int c)
 {
     Section *s;
     s = find_section(s1, sec);
     s->sh_flags = shf_RELRO;
     s->sh_type = sec[1] == 'i' ? SHT_INIT_ARRAY : SHT_FINI_ARRAY;
+#ifdef TCC_TARGET_THUMB
+    if (s1->fdpic)
+        put_elf_reloc (s1->symtab, s, s->data_offset, R_ARM_FUNCDESC, c);
+    else
+#endif
     put_elf_reloc (s1->symtab, s, s->data_offset, R_DATA_PTR, c);
     section_ptr_add(s, PTR_SIZE);
 }
@@ -2272,9 +2291,14 @@ ST_FUNC void resolve_common_syms(TCCState *s1)
     for_each_elem(symtab_section, 1, sym, ElfW(Sym)) {
         if (sym->st_shndx == SHN_COMMON && sym->st_size) {
             /* symbol alignment is in st_value for SHN_COMMONs */
-	    sym->st_value = section_add(bss_section, sym->st_size,
+	    Section *bss = bss_section;
+#ifdef TCC_TARGET_THUMB
+            if (s1->fdpic && sym->st_size <= s1->small_data)
+                bss = small_section(s1, 0);
+#endif
+	    sym->st_value = section_add(bss, sym->st_size,
 					sym->st_value);
-            sym->st_shndx = bss_section->sh_num;
+            sym->st_shndx = bss->sh_num;
         }
     }
 
@@ -2673,6 +2697,29 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
         } else {
             k = 0x50; /* data */
         }
+#ifdef TCC_TARGET_THUMB
+        if (s1->fdpic && j == 0x200) {
+            /* What is large comes first, then the table, where r9 points, and
+               behind it all that is found by a movw from there; sections of the
+               program's own, which can be large, at the end of that. What isn't
+               in the file has to be last. */
+            if (s == s1->got)
+                k = 0x60;
+            else if (s == s1->func_descs)
+                k = 0x61;
+            else if (!strcmp(s->name, ".sdata"))
+                k = 0x62;
+            else if (s == bss_section)
+                k = 0x72;
+            else if (!strcmp(s->name, ".sbss"))
+                k = s->sh_type == SHT_NOBITS ? 0x70 : 0x63;
+            else if (s->sh_type == SHT_NOBITS)
+                k = 0x71;
+            else if (s != data_section && strcmp(s->name, ".data.rel.ro")
+                     && s->sh_type == SHT_PROGBITS)
+                k = 0x64;
+        }
+#endif
         k += j;
         /* make our standard sections come last to have _etext/_edata correct values */
         if (s->sh_num <= bss_section->sh_num && !s1->static_link)
@@ -3130,6 +3177,11 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
     ehdr.e_flags = EF_RISCV_FLOAT_ABI_DOUBLE;
 #endif
 
+#ifdef TCC_TARGET_THUMB
+    if (s1->fdpic)
+        ehdr.e_ident[EI_OSABI] = ELFOSABI_ARM_FDPIC;
+#endif
+
     if (file_type == TCC_OUTPUT_OBJ) {
         ehdr.e_type = ET_REL;
     } else {
@@ -3445,7 +3497,8 @@ static int pie_reloc(TCCState *s1, ElfW_Rel *rel)
     ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + ELFW(R_SYM)(rel->r_info);
 
     /* weak symbols that nobody defines are 0, everywhere */
-    return (type == R_DATA_PTR || type == R_ARM_TARGET1 || type == R_GLOB_DAT)
+    return (type == R_DATA_PTR || type == R_ARM_TARGET1 || type == R_GLOB_DAT
+            || type == R_ARM_FUNCDESC || type == R_ARM_FUNCDESC_VALUE)
         && sym->st_shndx != SHN_UNDEF && sym->st_shndx != SHN_ABS;
 }
 
@@ -3480,11 +3533,12 @@ static int pie_count_relocs(TCCState *s1)
                 bad = sym->st_shndx == SHN_ABS && type != R_DATA_PTR
                     && type != R_ARM_TARGET1 && type != R_GLOB_DAT
                     && type != R_ARM_NONE && type != R_ARM_V4BX
-                    && type != R_ARM_GOT_PREL && type != R_ARM_GOT32;
+                    && type != R_ARM_GOT_PREL && type != R_ARM_GOT32
+                    && type != R_ARM_THM_GOT_BREL12;
                 break;
             }
             if (pie_reloc(s1, rel))
-                ++n, bad = s->sh_flags & SHF_EXECINSTR;
+                ++n, bad = (s->sh_flags & SHF_EXECINSTR) || (s1->fdpic && s == rodata_section);
             if (bad) {
                 const char *name = (char *)symtab_section->link->data + sym->st_name;
                 if (!*name && sym->st_shndx < s1->nb_sections) /* a section's own symbol */
@@ -3498,6 +3552,119 @@ static int pie_count_relocs(TCCState *s1)
         count += n;
     }
     return count;
+}
+
+/* -mfdpic: a descriptor for each function whose address somebody takes, one for
+   all its names, so that pointers to it are equal */
+static int func_desc(TCCState *s1, int sym_index)
+{
+    ElfW(Sym) *syms = (ElfW(Sym) *)symtab_section->data, *sym = syms + sym_index, *other;
+    struct sym_attr *attr = get_sym_attr(s1, sym_index, 1);
+    ElfW_Rel *rel;
+
+    if (attr->func_desc)
+        return attr->func_desc;
+    if (s1->func_descs->reloc)
+        for_each_elem(s1->func_descs->reloc, 0, rel, ElfW_Rel) {
+            other = syms + ELFW(R_SYM)(rel->r_info);
+            if (other->st_shndx == sym->st_shndx && other->st_value == sym->st_value)
+                return attr->func_desc = rel->r_offset + 1;
+        }
+    attr->func_desc = s1->func_descs->data_offset + 1;
+    put_elf_reloc(symtab_section, s1->func_descs, s1->func_descs->data_offset, R_ARM_FUNCDESC_VALUE, sym_index);
+    section_ptr_add(s1->func_descs, 8);
+    return attr->func_desc;
+}
+
+static void make_func_descs(TCCState *s1)
+{
+    int i, n = s1->nb_sections;
+
+    s1->func_descs = new_section(s1, ".funcdesc", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE);
+    s1->func_descs->sh_addralign = 4;
+    for (i = 1; i < n; i++) {
+        Section *sr = s1->sections[i];
+        ElfW_Rel *rel;
+        if (sr->sh_type != SHT_RELX || sr->link != symtab_section || sr == s1->got->reloc)
+            continue;
+        for_each_elem(sr, 0, rel, ElfW_Rel) {
+            int type = ELFW(R_TYPE)(rel->r_info), sym_index = ELFW(R_SYM)(rel->r_info), defined;
+            ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + sym_index;
+
+            if (type != R_ARM_FUNCDESC && type != R_ARM_THM_FUNCDESC_BREL && type != R_ARM_THM_FUNCDESC_GOT)
+                continue;
+            defined = sym->st_shndx != SHN_UNDEF;
+            if (defined && (sym->st_shndx >= SHN_LORESERVE
+                    || !(s1->sections[sym->st_shndx]->sh_flags & SHF_EXECINSTR))) {
+                tcc_error_noabort("'%s' is used as a function and is none",
+                    (char *)symtab_section->link->data + sym->st_name);
+                continue;
+            }
+            if (defined)
+                func_desc(s1, sym_index);
+            if (type == R_ARM_THM_FUNCDESC_GOT && !get_sym_attr(s1, sym_index, 1)->func_got) {
+                get_sym_attr(s1, sym_index, 1)->func_got = s1->got->data_offset;
+                put_elf_reloc(symtab_section, s1->got, s1->got->data_offset, R_ARM_FUNCDESC, sym_index);
+                section_ptr_add(s1->got, PTR_SIZE);
+            }
+        }
+    }
+}
+
+/* -mfdpic: code and constants lie at any distance from what is written. So
+   nothing on one side is found from the place of the other. */
+static void check_sides(TCCState *s1)
+{
+    int i;
+    ElfW_Rel *rel;
+
+    for (i = 1; i < s1->nb_sections; i++) {
+        Section *sr = s1->sections[i], *s, *to;
+        if (sr->sh_type != SHT_RELX || !sr->sh_info)
+            continue;
+        s = s1->sections[sr->sh_info];
+        if (!(s->sh_flags & SHF_ALLOC) || s->sh_type == SHT_NOBITS)
+            continue;
+        for_each_elem(sr, 0, rel, ElfW_Rel) {
+            ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + ELFW(R_SYM)(rel->r_info);
+            const char *name = (char *)symtab_section->link->data + sym->st_name;
+            if (sym->st_shndx == SHN_UNDEF || sym->st_shndx >= SHN_LORESERVE)
+                continue;
+            to = s1->sections[sym->st_shndx];
+            if (!*name)
+                name = to->name;
+            switch (ELFW(R_TYPE)(rel->r_info)) {
+            case R_DATA_PTR:
+            case R_ARM_TARGET1:
+            case R_GLOB_DAT:
+            case R_ARM_NONE:
+            case R_ARM_V4BX:
+            case R_ARM_FUNCDESC:
+            case R_ARM_FUNCDESC_VALUE:
+            case R_ARM_THM_FUNCDESC_BREL:
+            case R_ARM_THM_FUNCDESC_GOT:
+            case R_ARM_THM_GOT_BREL12:
+                break;
+            case R_ARM_THM_MOVW_BREL:
+            case R_ARM_THM_MOVW_BREL_NC:
+            case R_ARM_THM_MOVT_BREL:
+                if (!(to->sh_flags & SHF_WRITE))
+                    tcc_error_noabort("%s+0x%x: '%s' isn't declared const here, and is code or a constant",
+                        s->name, (int)rel->r_offset, name);
+                break;
+            case R_ARM_GOT32:
+            case R_ARM_GOT_PREL:
+            case R_ARM_GOTPC:
+            case R_ARM_GOTOFF:
+                tcc_error_noabort("%s+0x%x: this way to '%s' isn't one of -mfdpic", s->name, (int)rel->r_offset, name);
+                break;
+            default:
+                if ((to->sh_flags ^ s->sh_flags) & SHF_WRITE)
+                    tcc_error_noabort("%s+0x%x: the distance to '%s' isn't known with -mfdpic: one is code or a"
+                        " constant, the other is written", s->name, (int)rel->r_offset, name);
+            }
+        }
+    }
 }
 
 static void pie_fill_relocs(TCCState *s1, Section *dyn)
@@ -3516,7 +3683,8 @@ static void pie_fill_relocs(TCCState *s1, Section *dyn)
         for_each_elem(sr, 0, rel, ElfW_Rel)
             if (pie_reloc(s1, rel)) {
                 out->r_offset = s->sh_addr + rel->r_offset;
-                out->r_info = ELFW(R_INFO)(0, R_RELATIVE);
+                out->r_info = ELFW(R_INFO)(0, ELFW(R_TYPE)(rel->r_info) == R_ARM_FUNCDESC_VALUE
+                    ? R_ARM_FUNCDESC_VALUE : R_RELATIVE);
                 ++out;
             }
     }
@@ -3537,7 +3705,12 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     create_arm_attribute_section(s1);
     tcc_add_runtime(s1);
     resolve_common_syms(s1);
-    build_got_entries(s1, 0);
+    if (s1->fdpic) {
+        i = build_got(s1);
+        build_got_entries(s1, i);
+        make_func_descs(s1);
+    } else
+        build_got_entries(s1, 0);
     if (s1->nb_errors)
         goto the_end;
 
@@ -3570,12 +3743,27 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     count = pie_count_relocs(s1);
     if (count < 0)
         goto the_end;
+    if (s1->fdpic) {
+        check_sides(s1);
+        /* with sections of the program's own behind it, .sbss is in the file */
+        dynrel = have_section(s1, ".sbss");
+        for (i = 1; dynrel && i < s1->nb_sections; i++) {
+            s = s1->sections[i];
+            if (s->sh_type == SHT_PROGBITS && (s->sh_flags & (SHF_ALLOC | SHF_WRITE)) == (SHF_ALLOC | SHF_WRITE)
+                && s->data_offset && s != data_section && s != s1->got && s != s1->func_descs
+                && strcmp(s->name, ".data.rel.ro") && strcmp(s->name, ".sdata")) {
+                dynrel->sh_type = SHT_PROGBITS;
+                section_realloc(dynrel, dynrel->data_offset);
+                break;
+            }
+        }
+    }
     dynrel = new_section(s1, ".rel.dyn", SHT_RELX, SHF_ALLOC);
     dynrel->sh_entsize = sizeof(ElfW_Rel);
     section_ptr_add(dynrel, count * sizeof(ElfW_Rel));
     dynamic = new_section(s1, ".dynamic", SHT_DYNAMIC, SHF_ALLOC);
     dynamic->sh_entsize = sizeof(ElfW(Dyn));
-    section_ptr_add(dynamic, 4 * sizeof(ElfW(Dyn)));
+    section_ptr_add(dynamic, (4 + s1->fdpic) * sizeof(ElfW(Dyn)));
     dyninf.dynamic = dynamic;
 
     set_sec_sizes(s1);
@@ -3615,6 +3803,19 @@ static int elf_output_pie(TCCState *s1, const char *filename)
         if (n && get_sym_attr(s1, n, 0) && get_sym_attr(s1, n, 0)->linker_sym)
             sym->st_value = dyninf.end - bss_section->sh_addr;
     }
+    i = find_elf_sym(symtab_section, "_edata");
+    if (s1->fdpic && i && get_sym_attr(s1, i, 0) && get_sym_attr(s1, i, 0)->linker_sym) {
+        /* .data isn't the last with values */
+        addr_t end = data_section->sh_addr + data_section->sh_size;
+        int n;
+        for (n = 1; n < s1->nb_sections; n++) {
+            s = s1->sections[n];
+            if ((s->sh_flags & SHF_WRITE) && (s->sh_flags & SHF_ALLOC) && s->sh_type != SHT_NOBITS
+                && s->sh_addr + s->sh_size > end)
+                end = s->sh_addr + s->sh_size;
+        }
+        ((ElfW(Sym) *)symtab_section->data)[i].st_value = end - data_section->sh_addr;
+    }
     relocate_syms(s1, s1->symtab, 0);
     if (s1->nb_errors)
         goto the_end;
@@ -3628,6 +3829,8 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     put_dt(dynamic, DT_REL, dynrel->sh_addr);
     put_dt(dynamic, DT_RELSZ, dynrel->sh_size);
     put_dt(dynamic, DT_RELENT, sizeof(ElfW_Rel));
+    if (s1->fdpic)
+        put_dt(dynamic, DT_PLTGOT, s1->got->sh_addr);
     put_dt(dynamic, DT_NULL, 0);
 
     reorder_sections(s1, sec_order);
@@ -4093,6 +4296,12 @@ static int load_object(TCCState *s1, ObjectFile *f, long long file_size)
 invalid:
         return tcc_error_noabort("invalid object file");
     }
+#ifdef TCC_TARGET_THUMB
+    /* one finds its data by r9, the other from where its code is */
+    if ((ehdr.e_ident[EI_OSABI] == ELFOSABI_ARM_FDPIC) != s1->fdpic)
+        return tcc_error_noabort(s1->fdpic ? "the object file was made without -mfdpic"
+            : "the object file was made with -mfdpic, which is missing here");
+#endif
     if (!tcc_object_check(&ehdr, NULL, file_size))
         goto invalid;
     /* read sections */

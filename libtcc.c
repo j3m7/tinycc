@@ -894,6 +894,7 @@ LIBTCCAPI TCCState *tcc_new(void)
     s->gnu_ext = 1;
     s->tcc_ext = 1;
     s->nocommon = 1;
+    s->small_data = 1024;
     s->dollars_in_identifiers = 1; /*on by default like in gcc/clang*/
     s->cversion = 199901; /* default unless -std=c11 is supplied */
     s->warn_implicit_function_declaration = 1;
@@ -990,6 +991,10 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         return tcc_error_noabort("-shared isn't supported for this target");
     }
     /* our programs, unless they get a fixed address by -static */
+    if (output_type == TCC_OUTPUT_EXE && s->static_link && s->fdpic) {
+        TCCState *s1 = s;
+        return tcc_error_noabort("-mfdpic makes programs that lie anywhere: not with -static");
+    }
     if (output_type == TCC_OUTPUT_EXE && !s->static_link)
         s->static_link = s->static_pie = 1;
 #endif
@@ -2127,6 +2132,18 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
                 || !strcmp(optarg, "fpu=fpv5-sp-d16") || !strcmp(optarg, "32")
                 || !strncmp(optarg, "arch=armv8-m.main", 17))
                 continue; /* what we make anyway */
+            if (!strcmp(optarg, "fdpic")) {
+                s->fdpic = 1;
+                continue;
+            }
+            if (!strncmp(optarg, "small-data-limit=", 17)) {
+                char *e;
+                unsigned long n = strtoul(optarg + 17, &e, 0);
+                if (!isnum(optarg[17]) || *e || n > 0x7fff) /* movw's addend has a sign */
+                    return tcc_error_noabort("invalid size '%s'", optarg + 17);
+                s->small_data = n;
+                continue;
+            }
             return tcc_error_noabort("unsupported option '%s': this makes code for"
                 " -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=softfp only", r);
 #endif

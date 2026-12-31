@@ -751,6 +751,8 @@ struct sym_attr {
     unsigned char linker_sym:1;
 #ifdef TCC_TARGET_ARM
     unsigned char plt_thumb_stub:1;
+    unsigned func_desc; /* where its descriptor is, and 1 */
+    unsigned func_got; /* where the entry with the descriptor's address is */
 #endif
 };
 
@@ -763,6 +765,9 @@ struct TCCState {
     unsigned char static_link; /* if true, static linking is performed */
     unsigned char static_pie; /* static, and can lie anywhere in memory */
     unsigned stack_size, heap_size; /* wishes of a program for SOS, or 0 */
+    unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
+    unsigned small_data; /* the largest variable that lies near r9, in bytes */
+    Section *func_descs; /* the pairs that function pointers point to */
     unsigned char rdynamic; /* if true, all symbols are exported */
     unsigned char symbolic; /* if true, resolve symbols in the current module first */
     unsigned char znodelete; /* Set DF_1_NODELETE in dynamic section */
@@ -1626,6 +1631,9 @@ ST_FUNC addr_t get_sym_addr(TCCState *s, const char *name, int err, int forc);
 ST_FUNC void list_elf_symbols(TCCState *s, void *ctx,
     void (*symbol_cb)(void *ctx, const char *name, const void *val));
 ST_FUNC int set_global_sym(TCCState *s1, const char *name, Section *sec, addr_t offs);
+#ifdef TCC_TARGET_THUMB
+ST_FUNC Section *small_section(TCCState *s1, int has_init);
+#endif
 
 /* Browse each elem of type <type> in section <sec> starting at elem <startoff>
    using variable <elem> */

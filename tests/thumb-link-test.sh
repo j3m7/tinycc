@@ -25,6 +25,7 @@ yes "a section to link once, twice" o0.o o0x40000.o; yes "in the other order" o0
 no "an address for the code" "needs -static" -Wl,-Ttext=0x1000 a.c; yes "but with -static" -static -Wl,-Ttext=0x1000 a.c
 echo 'void g(void); void h(void) { g(); }' > u.c; no "no such function" "unresolved reference to 'g'" u.c
 printf '.text\n.word v\n.data\n.global v\nv: .word 1\n' > x.S; no "an address in the code" "can't be used here" x.S
+$t -mfdpic -c d.c -o fd.o; no "an object file of the other form" "made with -mfdpic" a.c fd.o
 yes "the heap's size" -heap-size=0x5000 a.c
 [ "$(od -An -tx4 -j$((0x$(od -An -tx4 -j$((52+32*3+4)) -N4 p | tr -d ' ')+20)) -N4 p | tr -d ' ')" = 00005000 ] || { echo "WRONG: the heap's size isn't in the note"; bad=1; }
 no "a bad size" "invalid size" -heap-size=5k a.c

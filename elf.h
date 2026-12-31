@@ -164,6 +164,7 @@ typedef struct
 #define ELFOSABI_AROS           15      /* Amiga Research OS.  */
 #define ELFOSABI_FENIXOS        16      /* FenixOS.  */
 #define ELFOSABI_ARM_AEABI	64	/* ARM EABI.  */
+#define ELFOSABI_ARM_FDPIC	65	/* ARM FDPIC.  */
 #define ELFOSABI_C6000_LINUX    65      /* Linux TMS320C6000.  */
 #define ELFOSABI_ARM		97	/* ARM */
 #define ELFOSABI_STANDALONE	255	/* Standalone (embedded) application */
@@ -2522,6 +2523,16 @@ typedef Elf32_Addr Elf32_Conflict;
 #define R_ARM_THM_MOVT_ABS	48
 #define R_ARM_THM_MOVW_PREL_NC	49
 #define R_ARM_THM_MOVT_PREL	50
+#define R_ARM_THM_MOVW_BREL_NC	87	/* from the start of the module's table */
+#define R_ARM_THM_MOVT_BREL	88
+#define R_ARM_THM_MOVW_BREL	89
+#define R_ARM_THM_FUNCDESC_BREL	112	/* our own (R_ARM_PRIVATE_0): movw, a function's descriptor from there */
+#define R_ARM_THM_FUNCDESC_GOT	113	/* our own (R_ARM_PRIVATE_1): ldr, the entry with its address */
+#define R_ARM_THM_GOT_BREL12	131	/* ldr, an entry of the table */
+#define R_ARM_GOTFUNCDESC	161	/* these four: FDPIC */
+#define R_ARM_GOTOFFFUNCDESC	162
+#define R_ARM_FUNCDESC		163
+#define R_ARM_FUNCDESC_VALUE	164
 #define R_ARM_THM_JUMP19	51	/* b<cond>.w */
 /* Values from 49 to 89 are not yet used/handled by tcc. */
 #define R_ARM_TLS_GOTDESC	90

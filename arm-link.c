@@ -47,6 +47,14 @@ ST_FUNC int code_reloc (int reloc_type)
 	case R_ARM_MOVT_PREL:
 	case R_ARM_MOVW_PREL_NC:
 	case R_ARM_TLS_LE32:
+	case R_ARM_THM_GOT_BREL12:
+	case R_ARM_THM_MOVW_BREL_NC:
+	case R_ARM_THM_MOVT_BREL:
+	case R_ARM_THM_MOVW_BREL:
+	case R_ARM_THM_FUNCDESC_BREL:
+	case R_ARM_THM_FUNCDESC_GOT:
+	case R_ARM_FUNCDESC:
+	case R_ARM_FUNCDESC_VALUE:
             return 0;
 
         case R_ARM_PC24:
@@ -105,7 +113,19 @@ ST_FUNC int gotplt_entry_type (int reloc_type)
 
 	case R_ARM_GOT32:
 	case R_ARM_GOT_PREL:
+	case R_ARM_THM_GOT_BREL12:
             return ALWAYS_GOTPLT_ENTRY;
+
+	/* -mfdpic: the table is there anyway, the descriptors are made by
+	   make_func_descs() */
+	case R_ARM_THM_MOVW_BREL_NC:
+	case R_ARM_THM_MOVT_BREL:
+	case R_ARM_THM_MOVW_BREL:
+	case R_ARM_THM_FUNCDESC_BREL:
+	case R_ARM_THM_FUNCDESC_GOT:
+	case R_ARM_FUNCDESC:
+	case R_ARM_FUNCDESC_VALUE:
+            return NO_GOTPLT_ENTRY;
     }
     return -1;
 }
@@ -196,6 +216,55 @@ static void thm_set_mov_imm(unsigned char *ptr, unsigned x)
 {
     write16le(ptr, (read16le(ptr) & 0xfbf0) | (x >> 12 & 0xf) | (x >> 11 & 1) << 10);
     write16le(ptr + 2, (read16le(ptr + 2) & 0x8f00) | (x >> 8 & 7) << 12 | (x & 0xff));
+}
+
+/* -mfdpic: all that is counted from the start of the module's table, which is
+   in r9, and the descriptors of functions */
+static void relocate_fdpic(TCCState *s1, int sym_index, int type, unsigned char *ptr, addr_t val)
+{
+    ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + sym_index;
+    const char *name = (char *)symtab_section->link->data + sym->st_name;
+    struct sym_attr *attr = get_sym_attr(s1, sym_index, 0);
+    addr_t base, desc = 0;
+
+    if (!s1->fdpic || !s1->got || !s1->func_descs) {
+        tcc_error_noabort("'%s' is used as in an object file made with -mfdpic", name);
+        return;
+    }
+    base = s1->got->sh_addr;
+    if (attr && attr->func_desc)
+        desc = s1->func_descs->sh_addr + attr->func_desc - 1;
+    switch (type) {
+    case R_ARM_FUNCDESC_VALUE: /* the second word is the loader's */
+        add32le(ptr, val);
+        return;
+    case R_ARM_FUNCDESC: /* a weak function that nobody has is 0 */
+        if (desc)
+            add32le(ptr, desc);
+        return;
+    case R_ARM_THM_GOT_BREL12:
+    case R_ARM_THM_FUNCDESC_GOT:
+        val = !attr ? 0 : type == R_ARM_THM_GOT_BREL12 ? attr->got_offset : attr->func_got;
+        if (!val || val > 4095)
+            tcc_error_noabort("the table of addresses is too long: '%s' is at %u, 4095 is the most", name, (unsigned)val);
+        write16le(ptr + 2, (read16le(ptr + 2) & 0xf000) | (val & 0xfff));
+        return;
+    case R_ARM_THM_FUNCDESC_BREL:
+        val = desc;
+        break;
+    }
+    if (sym->st_shndx == SHN_UNDEF) {
+        tcc_error_noabort("the address of weak '%s' is taken as if it were defined", name);
+        return;
+    }
+    val += (int16_t)thm_mov_imm(ptr) - base;
+    if ((type == R_ARM_THM_MOVW_BREL || type == R_ARM_THM_FUNCDESC_BREL) && val > 0xffff)
+        tcc_error_noabort("'%s' is too far from the start of the data for a small variable: it is larger"
+            " where it is defined, or is in a section of its own behind large ones, or there are more"
+            " than 64 KB of small ones (-msmall-data-limit=)", name);
+    if (type == R_ARM_THM_MOVT_BREL)
+        val >>= 16;
+    thm_set_mov_imm(ptr, val);
 }
 
 ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr, addr_t addr, addr_t val)
@@ -398,6 +467,16 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
             if (type == R_ARM_THM_MOVT_ABS || type == R_ARM_THM_MOVT_PREL)
                 val >>= 16;
             thm_set_mov_imm(ptr, val);
+            return;
+        case R_ARM_THM_MOVW_BREL:
+        case R_ARM_THM_MOVW_BREL_NC:
+        case R_ARM_THM_MOVT_BREL:
+        case R_ARM_THM_FUNCDESC_BREL:
+        case R_ARM_THM_FUNCDESC_GOT:
+        case R_ARM_THM_GOT_BREL12:
+        case R_ARM_FUNCDESC:
+        case R_ARM_FUNCDESC_VALUE:
+            relocate_fdpic(s1, sym_index, type, ptr, val);
             return;
         case R_ARM_THM_JUMP19:
             {

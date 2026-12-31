@@ -3589,6 +3589,10 @@ static void tcc_predefs(TCCState *s1, CString *cs, int is_asm)
 {
     cstr_printf(cs, "#define __TINYC__ 9%.2s\n", &TCC_VERSION[4]);
     putdefs(cs, target_machine_defs);
+#ifdef TCC_TARGET_THUMB
+    if (s1->fdpic)
+        putdef(cs, "__FDPIC__");
+#endif
     putdefs(cs, target_os_defs);
 
 #ifdef TCC_TARGET_ARM

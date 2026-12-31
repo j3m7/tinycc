@@ -30,12 +30,14 @@
      for the size of the frame always fits. 16 bits have only those that exist
      in no other form: it, bx, blx, add rd, pc and mov pc, rm.
    - sym_addr() alone makes the address of a symbol. It is relative to pc, so
-     the code needs no relocation when a program is loaded.
+     the code needs no relocation when a program is loaded. With -mfdpic code
+     and data lie apart: r9 holds the address of the table at the start of the
+     data near it, and all that isn't code or a plain constant goes by r9.
    - Calls pass floats in core registers (the "softfp" variant of AAPCS).
    - The FPU calculates with float only. A double lives in a register d0 to d7
      and is moved, loaded and stored by the FPU; its arithmetic is done by the
      run time functions of the ARM EABI.
-   - fp is r11, lr is for addresses, r9 is never used. */
+   - fp is r7, lr is for addresses, r9 is never used for anything else. */
 
 #ifdef TARGET_DEFS_ONLY
 
@@ -162,9 +164,11 @@ ST_DATA const int reg_classes[NB_REGS] = {
    middle: a place at x from there, as the compiler counts, is at FP_TO + x. */
 #define FP 7
 #define IP 12
+#define BASE 9 /* of the module's data, with -mfdpic */
 
 static int func_sub_sp_offset; /* where the frame's size is written later */
 static int func_nb_saved;      /* registers with arguments, saved above fp */
+static int func_keeps_base;    /* r9 is saved in the frame, and loaded again */
 static CType float_type, double_type, func_float_type, func_double_type;
 
 ST_FUNC void arm_init(struct TCCState *s)
@@ -422,16 +426,103 @@ static void add_const(int rd, int rn, int c)
     }
 }
 
-/* rd = the address of 'sym', and c. There is no other place that makes one:
-   whoever wants data to be found by another way changes it here (and, for
-   tables, in the linker). Function, constant and variable are all relative to
-   pc for now. */
+/* -mfdpic: how a symbol is found. A program's code is there once for all its
+   copies, and each has its own data at any distance from it.
+
+   A small variable lies at most 64 KB behind the start of the table, where r9
+   points, and takes one movw. A large one can be anywhere in the data. Which of
+   the two it is goes by its type, here and for its definition alike; taking a
+   small one for large is right too, and the linker refuses the opposite.
+
+   Of a constant that is defined elsewhere the compiler can't know where it lies:
+   beside the code, or with the data as it has addresses in it. So its address is
+   loaded from the table. A function's address is that of its descriptor, two
+   words with the address of the code and its module's r9 (FDPIC ABI). */
+enum { BY_PC, BY_TABLE, IS_SMALL, IS_LARGE, IS_FUNC };
+
+/* the last member is an array without a size: a definition can be larger */
+static int is_open(CType *type)
+{
+    Sym *f;
+    if ((type->t & VT_BTYPE) != VT_STRUCT || (type->t & VT_ARRAY) || !type->ref->next)
+        return 0;
+    for (f = type->ref->next; f->next; f = f->next)
+        ;
+    return (f->type.t & VT_ARRAY) ? f->type.ref->c < 0 : is_open(&f->type);
+}
+
+static int sym_place(Sym *sym, int c)
+{
+    ElfSym *esym;
+    Section *s;
+    CType *t = &sym->type;
+    int size, align, small;
+
+    if ((t->t & VT_BTYPE) == VT_FUNC)
+        return IS_FUNC;
+    if (sym->a.weak)
+        return BY_TABLE;
+    if (!(sym->r & VT_SYM)) /* a label */
+        return BY_PC;
+    size = (t->t & VT_BTYPE) == VT_VOID || is_open(t) ? -1 : type_size(t, &align);
+    /* outside of the object the sum could be less than 0 or more than 64 KB */
+    small = size >= 0 && size <= tcc_state->small_data && c >= 0 && c <= size;
+    esym = elfsym(sym);
+    if (esym && esym->st_shndx != SHN_UNDEF && esym->st_shndx < SHN_LORESERVE) {
+        s = tcc_state->sections[esym->st_shndx];
+        if (s == rodata_section || (s->sh_flags & SHF_EXECINSTR))
+            return BY_PC;
+        if (!strcmp(s->name, ".sdata") || !strcmp(s->name, ".sbss"))
+            return small ? IS_SMALL : IS_LARGE;
+        /* what else is only read may get addresses in it, and be moved */
+        return (s->sh_flags & SHF_WRITE) || !strcmp(s->name, ".data.rel.ro") ? IS_LARGE : BY_TABLE;
+    }
+    while ((t->t & (VT_BTYPE|VT_ARRAY)) == (VT_PTR|VT_ARRAY))
+        t = &t->ref->type;
+    return t->t & VT_CONSTANT ? BY_TABLE : small ? IS_SMALL : IS_LARGE;
+}
+
+static void base_addr(int rd, Sym *sym, int c)
+{
+    int far = 0, place = sym_place(sym, c);
+
+    if (place == BY_TABLE || (place == IS_FUNC && sym->a.weak)) {
+        /* weak: the entry is 0 when nobody has it */
+        greloc(cur_text_section, sym, ind, place == IS_FUNC ? R_ARM_THM_FUNCDESC_GOT : R_ARM_THM_GOT_BREL12);
+        emit(t2_mem_imm(T2_LDR, rd, BASE, 0));
+        add_const(rd, rd, c);
+        return;
+    }
+    if (place == IS_LARGE) {
+        if (c < -0x8000 || c > 0x7fff)
+            far = c, c = 0;
+        greloc(cur_text_section, sym, ind, R_ARM_THM_MOVW_BREL_NC);
+        ot(t2_movw(0, rd, c & 0xffff));
+        greloc(cur_text_section, sym, ind, R_ARM_THM_MOVT_BREL);
+        ot(t2_movw(1, rd, c & 0xffff));
+    } else {
+        if (place == IS_FUNC)
+            far = c, c = 0;
+        greloc(cur_text_section, sym, ind, place == IS_FUNC ? R_ARM_THM_FUNCDESC_BREL : R_ARM_THM_MOVW_BREL);
+        ot(t2_movw(0, rd, c));
+    }
+    ot(t2_dp_reg(T2_ADD, 0, rd, rd, BASE, T2_LSL, 0));
+    add_const(rd, rd, far);
+}
+
+/* rd = the address of 'sym', and c. There is no other place that makes one,
+   but for mem_small(): whoever wants data to be found by another way changes it
+   here (and, for tables, in the linker). */
 static void sym_addr(int rd, Sym *sym, int c)
 {
     int far = 0;
 
     if (sym->type.t & VT_TLS)
         tcc_error("thread-local storage is not supported");
+    if (tcc_state->fdpic && sym_place(sym, c) != BY_PC) {
+        base_addr(rd, sym, c);
+        return;
+    }
     if (sym->a.weak) {
         /* It may stay undefined, and must then be 0 wherever the program is
            loaded: from a word that the linker writes. */
@@ -574,6 +665,21 @@ static int lval_base(SValue *sv, int *off)
     return intr(v);
 }
 
+/* A load or store of a small variable needs no address: movw, and the sum in
+   the instruction itself. 0 when it isn't one. */
+static int mem_small(int op, int rt, SValue *sv)
+{
+    int c = sv->c.i;
+
+    if (!tcc_state->fdpic || (sv->r & (VT_VALMASK | VT_SYM)) != (VT_CONST | VT_SYM)
+        || (sv->sym->type.t & VT_TLS) || sym_place(sv->sym, c) != IS_SMALL)
+        return 0;
+    greloc(cur_text_section, sv->sym, ind, R_ARM_THM_MOVW_BREL);
+    ot(t2_movw(0, T2_LR, c));
+    ot(t2_mem_idx(op, rt, BASE, T2_LR, 0));
+    return 1;
+}
+
 /* the load or store for a type; '|4' makes a load of the store */
 static int mem_op(int t, int load)
 {
@@ -594,6 +700,8 @@ static void load_int(int rd, SValue *sv)
     int v = sv->r & VT_VALMASK, base, off;
 
     if (sv->r & VT_LVAL) {
+        if (mem_small(mem_op(sv->type.t, 1), rd, sv))
+            return;
         base = lval_base(sv, &off);
         mem(mem_op(sv->type.t, 1), rd, base, off);
     } else if (v == VT_CONST) {
@@ -639,6 +747,8 @@ static void store_int(int rt, SValue *sv)
 {
     int base, off;
 
+    if (mem_small(mem_op(sv->type.t, 0), rt, sv))
+        return;
     base = lval_base(sv, &off);
     mem(mem_op(sv->type.t, 0), rt, base, off);
 }
@@ -748,7 +858,17 @@ static void call_sym(Sym *sym, int outside)
    pointer holds is decided here and, for its making, in sym_addr(). */
 static void call_ptr(int r)
 {
+    if (tcc_state->fdpic) {
+        /* a descriptor: it may lead to another module, with an r9 of its own */
+        ot(t2_mem_imm(T2_LDR, BASE, r, 4));
+        ot(t2_mem_imm(T2_LDR, r, r, 0));
+    }
     ot(t2_bx(1, r));
+    if (tcc_state->fdpic) {
+        ot(t2_mem_imm(T2_LDR, BASE, FP, FP_TO - 4));
+        if (!nocode_wanted)
+            func_keeps_base = 1;
+    }
     flags_free();
 }
 
@@ -1063,6 +1183,9 @@ void gfunc_prolog(Sym *func_sym)
     add_const(FP, T2_SP, -FP_TO);
     func_sub_sp_offset = ind;
     ot(T2_NOP_W); /* leave space for stack adjustment in epilog */
+    if (tcc_state->fdpic)
+        ot(T2_NOP_W); /* and for saving r9 */
+    func_keeps_base = 0;
 
     pn = struct_ret, sn = 0;
     while ((sym = sym->next)) {
@@ -1082,7 +1205,7 @@ void gfunc_prolog(Sym *func_sym)
         }
         gfunc_set_param(sym, ARGS_AT + addr * 4, 0);
     }
-    loc = 0;
+    loc = tcc_state->fdpic ? -4 : 0; /* r9's place, if it is saved */
 }
 
 static int jump_order(const void *a, const void *b)
@@ -1231,10 +1354,18 @@ void gfunc_epilog(void)
     } else
         ot(t2_memm(1, 0, 1, T2_SP, 1 << FP | 1 << T2_PC));
 
+    if (tcc_state->fdpic && loc == -4 && !func_keeps_base)
+        loc = 0;
     size = (-loc + 7) & -8;
     if (nocode_wanted)
         return;
     at = func_sub_sp_offset;
+    if (tcc_state->fdpic) {
+        x = func_keeps_base ? t2_mem_imm(T2_STR, BASE, FP, FP_TO - 4) : 0;
+        if (x)
+            put_t2(at + 4, x);
+        add_jump(at + 4, at + 4, IS_FRAME, 4)->frame = x;
+    }
     x = 0;
     if (size > 4095) {
         /* too large for one instruction: it is done here */

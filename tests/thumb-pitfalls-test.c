@@ -4,6 +4,11 @@
 #include <string.h>
 #include <stdint.h>
 #include <stddef.h>
+#ifdef __FDPIC__ /* a pointer to a function leads to its address, and has no such bit */
+#define IS_THUMB 0
+#else
+#define IS_THUMB (sizeof(void *) == 4)
+#endif
 static int bad;
 #define OK(n, c) do { if (!(c)) { bad++; printf("wrong: %s\n", n); } } while (0)
 
@@ -75,7 +80,7 @@ int main(void)
     s = 0; for (i = 0; i < 50; i++) s = s * 31 + carry(0xffffffffull * i + 3, 0x80000001ull * (i ^ 5), i, i - 7, i * 3, ~i);
     printf("%016llx\n", (unsigned long long)s);
     OK("= and ==", assign(3, 4) == 14 && assign(3, 0) == 10); OK("back", back(9) == 3); i = far(2, &v); printf("%d %d\n", i, v);
-    OK("addends", addends()); OK("pointer", fp(4) == 5 && fp == plus1 && ((uintptr_t)fp & 1) == (sizeof(void *) == 4)); OK("frame", bigframe(9) == 30); OK("weak", !weak_there());
+    OK("addends", addends()); OK("pointer", fp(4) == 5 && fp == plus1 && ((uintptr_t)fp & 1) == IS_THUMB); OK("frame", bigframe(9) == 30); OK("weak", !weak_there());
     if (v == 12345) ((void (*)(void))0x20001)(), (*(int (**)(int))0x40000000)(1);
     printf(bad ? "%d wrong\n" : "right\n", bad); return bad != 0;
 }

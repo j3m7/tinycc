@@ -8375,7 +8375,11 @@ static void init_putv(init_params *p, CType *type, unsigned long c)
             case VT_PTR:
             case VT_INT:
 	        if (vtop->r & VT_SYM)
-	          greloc(sec, vtop->sym, c, R_DATA_PTR);
+	          greloc(sec, vtop->sym, c,
+#ifdef TCC_TARGET_THUMB
+	                 tcc_state->fdpic && (vtop->sym->type.t & VT_BTYPE) == VT_FUNC ? R_ARM_FUNCDESC :
+#endif
+	                 R_DATA_PTR);
 	        write32le(ptr, val);
 	        break;
 #endif
@@ -8822,9 +8826,16 @@ static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r,
             } else if (is_const) {
 		sec = rodata_section;
 #ifdef TCC_TARGET_THUMB
-                /* constants with addresses change when the program is loaded */
-                if (has_init && has_pointer(type))
+                /* constants with addresses change when the program is loaded;
+                   with -mfdpic they may get their value only later, and what
+                   was compiled by then has to find them */
+                if ((has_init || tcc_state->fdpic) && has_pointer(type))
                     sec = find_section(tcc_state, ".data.rel.ro");
+#endif
+#ifdef TCC_TARGET_THUMB
+            } else if (tcc_state->fdpic && size <= tcc_state->small_data
+                       && (has_init || tcc_state->nocommon)) {
+                sec = small_section(tcc_state, has_init);
 #endif
             } else if (has_init) {
 		sec = data_section;
