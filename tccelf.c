@@ -3468,10 +3468,13 @@ static int pie_count_relocs(TCCState *s1)
             }
             if (pie_reloc(s1, rel))
                 ++n, bad = s->sh_flags & SHF_EXECINSTR;
-            if (bad)
-                return tcc_error_noabort("%s+0x%x: '%s' can't be used here in a program"
-                    " that lies anywhere in memory", s->name, (int)rel->r_offset,
-                    (char *)symtab_section->link->data + sym->st_name);
+            if (bad) {
+                const char *name = (char *)symtab_section->link->data + sym->st_name;
+                if (!*name && sym->st_shndx < s1->nb_sections) /* a section's own symbol */
+                    name = s1->sections[sym->st_shndx]->name;
+                return tcc_error_noabort("%s+0x%x: the address of '%s' can't be used here in a"
+                    " program that lies anywhere in memory", s->name, (int)rel->r_offset, name);
+            }
         }
         if (n)
             s->sh_flags |= SHF_WRITE;
