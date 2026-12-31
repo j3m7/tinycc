@@ -93,6 +93,8 @@ enum {
 
 /* maximum alignment (for aligned attribute support) */
 #define MAX_ALIGN     8
+/* and the most that a variable on the stack can have */
+#define MAX_STACK_ALIGN 8
 
 #define CHAR_IS_UNSIGNED
 
@@ -641,7 +643,6 @@ enum reg_class {
 struct param_plan {
     int start; /* first register, or word on the stack */
     int end;   /* last register, or next free word */
-    int pad;   /* words left free on the stack before it */
     SValue *sval; /* pointer to SValue on the value stack */
     struct param_plan *prev; /*  previous element in this class */
 };
@@ -657,7 +658,7 @@ static struct param_plan *add_param_plan(struct plan *plan, int cls, int start, 
     struct param_plan *p = &plan->pplans[plan->nb_plans++];
     p->prev = plan->clsplans[cls];
     plan->clsplans[cls] = p;
-    p->start = start, p->end = end, p->pad = 0, p->sval = v;
+    p->start = start, p->end = end, p->sval = v;
     return p;
 }
 
@@ -692,7 +693,7 @@ static int assign_regs(int nb_args, struct plan *plan, int *todo)
         }
         ncrn = 4;
         start = (nsaa + align - 1) & -align;
-        add_param_plan(plan, STACK_CLASS, start, start + size, &vtop[-i])->pad = start - nsaa;
+        add_param_plan(plan, STACK_CLASS, start, start + size, &vtop[-i]);
         nsaa = start + size;
     }
     return nsaa;
@@ -715,20 +716,33 @@ static void float_to_core(struct param_plan *pplan)
     pplan->sval->r2 = r2;
 }
 
+/* the number of ones among the lowest four */
+static int bits(int x)
+{
+    return (x & 1) + (x >> 1 & 1) + (x >> 2 & 1) + (x >> 3 & 1);
+}
+
 /* Copy parameters to their final destination. Returns the number of SValue
    added by this function on the value stack */
 static int copy_params(struct plan *plan, int todo)
 {
-    int size, align, r, i, nb_extra_sval = 0, pass;
+    int r, i, nb_extra_sval = 0, pass, off;
+    int n = bits(todo), odd = n & 1;
     struct param_plan *pplan;
 
     /* The second pass is for registers that were saved on the stack by
        accident. */
     for (pass = 0; pass < 2; pass++)
-    for (i = 0; i < NB_CLASSES; i++)
+    for (i = 0; i < NB_CLASSES; i++) {
+    /* Structures for registers are put together below the stack's arguments,
+       where one that has both meets its rest, and then loaded at once. */
+    if (i == STRUCT_CLASS && !pass)
+        gadd_sp(-(n + odd) * 4);
     for (pplan = plan->clsplans[i]; pplan; pplan = pplan->prev) {
         if (pass && (i != CORE_CLASS || pplan->sval->r < VT_CONST))
             continue;
+        off = i == STACK_CLASS ? pplan->start : odd + bits(todo & ((1 << pplan->start) - 1));
+        off *= 4;
         vpushv(pplan->sval);
         pplan->sval->r = pplan->sval->r2 = VT_CONST; /* disable entry */
         if (i == CORE_CLASS) {
@@ -746,29 +760,28 @@ static int copy_params(struct plan *plan, int todo)
                 pplan->sval->r = vtop->r;
             }
         } else if ((vtop->type.t & VT_BTYPE) == VT_STRUCT) {
-            size = arg_words(&vtop->type, &align) * 4;
-            gadd_sp(-size);
             r = get_reg(RC_INT);
-            mov(intr(r), T2_SP);
+            add_const(intr(r), T2_SP, off);
             vset(&vtop->type, r | VT_LVAL, 0);
             vswap();
-            vstore(); /* memmove to sp */
+            vstore(); /* memmove to there */
         } else if (is_float(vtop->type.t)) {
-            int dbl = is_dbl(vtop->type.t), d = vfpr(gv(RC_FLOAT));
-            ot(t2_vpush(0, dbl, dbl ? d : d * 2, 1));
+            r = gv(RC_FLOAT);
+            vmem(0, is_dbl(vtop->type.t), vfpr(r), T2_SP, off);
         } else {
             if ((vtop->type.t & VT_BTYPE) == VT_LLONG) {
                 lexpand();
-                ot(t2_mem_wb(T2_STR, 1, intr(gv(RC_INT)), T2_SP, -4)); /* push */
+                mem(T2_STR, intr(gv(RC_INT)), T2_SP, off + 4);
                 vtop--;
             }
-            ot(t2_mem_wb(T2_STR, 1, intr(gv(RC_INT)), T2_SP, -4));
+            mem(T2_STR, intr(gv(RC_INT)), T2_SP, off);
         }
-        if (i == STACK_CLASS)
-            gadd_sp(-pplan->pad * 4);
         vtop--;
     }
+    }
 
+    if (odd)
+        gadd_sp(4);
     if (todo) {
         if (todo & (todo - 1))
             ot(t2_memm(1, 0, 1, T2_SP, todo)); /* pop */
@@ -806,11 +819,10 @@ void gfunc_call(int nb_args)
     memset(&plan, 0, sizeof plan);
     if (nb_args)
         plan.pplans = tcc_malloc(nb_args * sizeof(*plan.pplans));
-    args_size = assign_regs(nb_args, &plan, &todo) * 4;
-    if (args_size & 7) { /* Stack must be 8 byte aligned at a call */
-        args_size += 4;
-        gadd_sp(-4);
-    }
+    /* All of it at once: a memmove below is a call too, and SP is a multiple
+       of 8 at each (AAPCS32 6.2.1.2). */
+    args_size = (assign_regs(nb_args, &plan, &todo) * 4 + 7) & -8;
+    gadd_sp(-args_size);
     nb_args += copy_params(&plan, todo);
     tcc_free(plan.pplans);
 
