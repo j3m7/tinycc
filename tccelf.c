@@ -3611,7 +3611,7 @@ ST_FUNC int lib_name_ok(const char *name)
     int i;
     for (i = 0; name[i]; i++)
         if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z')
-              || (name[i] >= '0' && name[i] <= '9') || (strchr("._+-", name[i]) && (i || name[i] != '.'))))
+              || (name[i] >= '0' && name[i] <= '9') || (strchr("_+", name[i]) || (i && strchr(".-", name[i])))))
             return 0;
     return i > 0 && i < 32;
 }

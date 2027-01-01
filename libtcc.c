@@ -1550,7 +1550,8 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
             /* as if somebody used it: it is taken from an archive, or missing */
             dynarray_add(&s->undefs, &s->nb_undefs, tcc_strdup(o.arg));
         } else if (link_option(&o, "calls-reload-r9")) {
-            /* the objects that don't say so do it too: GCC's */
+            /* the objects that don't say so do it too: GCC's. It also lets in
+               old ones of our own, which don't: never by a rule of its own */
             s->calls_reload = 1;
 #endif
 #ifdef TCC_TARGET_PE

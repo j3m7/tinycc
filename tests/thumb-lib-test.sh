@@ -127,7 +127,7 @@ prog own2 own2.c one.so 2> log; [ "$(grep -c "is also in" log)" = 1 ] && grep -q
 arm-none-eabi-readelf -rW one.so 2>&1 | grep -qi "bad\|warning" && wrong "readelf doesn't understand the library's relocations"
 
 # the names that libraries can have
-for x in .. . .hid a/b 'a b' "$(printf 'a\033b')" 12345678901234567890123456789012; do no "-shared needs -soname" $t -shared -Wl,-soname="$x" spare.c note.o $rt -o x.so; done
+for x in .. . .hid -a a/b 'a b' "$(printf 'a\033b')" 12345678901234567890123456789012; do no "-shared needs -soname" $t -shared -Wl,-soname="$x" spare.c note.o $rt -o x.so; done
 
 # the list of names to offer
 printf '{ global: count; table; greeting; add; twice; apply; pick; many; half; wide; name; local: *; };\n' > names
