@@ -7525,8 +7525,9 @@ static void gexpr_decl(void)
 }
 
 /* Keep the tokens of the third expression of a 'for'. If something is wrong
-   with it the current token isn't the ')' after it. '*declares' says if it
-   declares a type or enumeration constants. */
+   with it the current token isn't the ')' after it: compiling what was kept
+   then says what, and where. '*declares' says if it declares a type or
+   enumeration constants. */
 static TokenString *for_third_save(int *declares)
 {
     TokenString *str = tok_str_alloc();
@@ -7548,7 +7549,7 @@ static TokenString *for_third_save(int *declares)
         tok_str_add_tok(str);
         next();
     }
-    if (tok == ')') /* messages name what they would name without this */
+    if (tok != TOK_EOF) /* messages name what they would name without this */
         tok_str_add_tok(str);
     tok_str_add(str, TOK_EOF);
     return str;
@@ -7734,7 +7735,7 @@ again:
             t = 1;
             if (tcc_state->optimize)
                 third = for_third_save(&t);
-            if (t && (!third || tok == ')')) {
+            if (t || tok != ')') {
                 e = gjmp(0);
                 d = gind();
                 if (third) {

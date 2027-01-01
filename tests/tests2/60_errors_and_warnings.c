@@ -716,4 +716,14 @@ void f(int n)
 
 struct { unsigned int b : 1; } s;
 typeof_unqual(s.b) b; /* error */
+
+#elif defined test_for_head
+
+int f(int n)
+{
+    for (int i = 0; i < n; i++ {
+        n--;
+    }
+    return n;
+}
 #endif
