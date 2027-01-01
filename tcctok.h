@@ -213,6 +213,7 @@
 
 /* pragma */
      DEF(TOK_pack, "pack")
+     DEF(TOK_GCC, "GCC")
 #if defined(TCC_TARGET_THUMB) || \
     !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && \
     !defined(TCC_TARGET_ARM) && !defined(TCC_TARGET_ARM64) && \

@@ -1751,6 +1751,37 @@ static int pragma_parse(TCCState *s1)
         if (tok != ')')
             goto pragma_err;
 
+    } else if (tok == TOK_GCC) {
+        /* #pragma GCC visibility push(default)
+           #pragma GCC visibility pop */
+        next_nomacro();
+        if (tok != TOK_VISIBILITY1)
+            return 0;
+        next_nomacro();
+        if (tok == TOK_ASM_pop) {
+            if (!s1->nb_vis)
+                tcc_error("out of visibility stack");
+            --s1->nb_vis;
+        } else if (tok == TOK_ASM_push) {
+            const char *p;
+            next_nomacro();
+            if (tok != '(')
+                goto pragma_err;
+            next_nomacro();
+            p = tok >= TOK_IDENT ? get_tok_str(tok, NULL) : "";
+            if (s1->nb_vis == PACK_STACK_SIZE)
+                tcc_error("out of visibility stack");
+            s1->vis_stack[s1->nb_vis++] = 1 +
+                (!strcmp(p, "default") ? STV_DEFAULT : !strcmp(p, "hidden") ? STV_HIDDEN
+                 : !strcmp(p, "internal") ? STV_INTERNAL : STV_PROTECTED);
+            if (s1->vis_stack[s1->nb_vis - 1] == 1 + STV_PROTECTED && strcmp(p, "protected"))
+                goto pragma_err;
+            next_nomacro();
+            if (tok != ')')
+                goto pragma_err;
+        } else
+            goto pragma_err;
+
     } else if (tok == TOK_comment) {
         char *p; int t;
         next();
@@ -3674,6 +3705,7 @@ ST_FUNC void preprocess_start(TCCState *s1, int filetype)
     pp_expr = 0;
     pp_counter = 0;
     pp_debug_tok = pp_debug_symv = 0;
+    s1->nb_vis = 0;
     s1->pack_stack[0] = 0;
     s1->pack_stack_ptr = s1->pack_stack;
 

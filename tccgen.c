@@ -4176,7 +4176,7 @@ redo:
             skip('(');
 	    astr = parse_mult_str("visibility(\"default|hidden|internal|protected\")")->data;
 	    if (!strcmp (astr, "default"))
-	        ad->a.visibility = STV_DEFAULT;
+	        ad->a.visibility = STV_DEFAULT, ad->a.is_outside = 1;
 	    else if (!strcmp (astr, "hidden"))
 	        ad->a.visibility = STV_HIDDEN;
 	    else if (!strcmp (astr, "internal"))
@@ -9781,6 +9781,12 @@ static int decl(int l)
                 if (tok == '{')
                     expect(";");
             #endif
+            }
+            if (tcc_state->nb_vis && !ad.a.visibility && !ad.a.is_outside
+                && !(type.t & (VT_STATIC | VT_TYPEDEF))) {
+                int vis = tcc_state->vis_stack[tcc_state->nb_vis - 1] - 1;
+                ad.a.visibility = vis;
+                ad.a.is_outside = vis == STV_DEFAULT;
             }
 
 #ifdef TCC_TARGET_PE

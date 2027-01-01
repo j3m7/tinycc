@@ -239,7 +239,7 @@ static void relocate_fdpic(TCCState *s1, int sym_index, int type, unsigned char 
         add32le(ptr, val);
         return;
     case R_ARM_FUNCDESC: /* a weak function that nobody has is 0 */
-        if (desc)
+        if (desc && !attr->func_dyn)
             add32le(ptr, desc);
         return;
     case R_ARM_THM_GOT_BREL12:
@@ -252,10 +252,26 @@ static void relocate_fdpic(TCCState *s1, int sym_index, int type, unsigned char 
         write16le(ptr + 2, (read16le(ptr + 2) & 0xf000) | (val & 0xfff));
         return;
     case R_ARM_THM_FUNCDESC_BREL:
+        /* a call by fdpic_plt() alone has no entry in the table, but a descriptor of its own */
+        if (attr && attr->func_dyn && attr->func_got) {
+            /* movw rd, #n and add rd, r9: the address is known to the loader
+               only, so they become ldr.w rd, [r9, #n] and nop */
+            int rd = read16le(ptr + 2) >> 8 & 15;
+            if ((read16le(ptr) & 0xfbf0) != 0xf240
+                || read16le(ptr + 4) != (0x4448 | (rd & 8) << 4 | (rd & 7)) || attr->func_got > 4095) {
+                tcc_error_noabort(attr->func_got > 4095 ? "the table of addresses is too long: '%s' is behind 4095"
+                    : "the address of '%s' is known only when the program starts: not by this instruction", name);
+                return;
+            }
+            write16le(ptr, 0xf8d9);
+            write16le(ptr + 2, rd << 12 | attr->func_got);
+            write16le(ptr + 4, 0xbf00);
+            return;
+        }
         val = desc;
         break;
     }
-    if (sym->st_shndx == SHN_UNDEF) {
+    if (sym->st_shndx == SHN_UNDEF && !desc) {
         tcc_error_noabort("the address of weak '%s' is taken as if it were defined", name);
         return;
     }

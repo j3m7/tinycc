@@ -496,6 +496,10 @@ static int sym_place(Sym *sym, int c)
 
     if ((t->t & VT_BTYPE) == VT_FUNC)
         return IS_FUNC;
+    esym = elfsym(sym);
+    /* it may be a library's */
+    if (sym->a.is_outside && (!esym || esym->st_shndx == SHN_UNDEF))
+        return BY_TABLE;
     if (sym->a.weak)
         return BY_TABLE;
     if (!(sym->r & VT_SYM)) /* a label */
@@ -503,7 +507,6 @@ static int sym_place(Sym *sym, int c)
     size = (t->t & VT_BTYPE) == VT_VOID || is_open(t) ? -1 : type_size(t, &align);
     /* outside of the object the sum could be less than 0 or more than 64 KB */
     small = size >= 0 && size <= tcc_state->small_data && c >= 0 && c <= size;
-    esym = elfsym(sym);
     if (esym && esym->st_shndx != SHN_UNDEF && esym->st_shndx < SHN_LORESERVE) {
         s = tcc_state->sections[esym->st_shndx];
         if (s == rodata_section || (s->sh_flags & SHF_EXECINSTR))
@@ -903,14 +906,34 @@ static void gadd_sp(int val)
     add_const(T2_SP, T2_SP, val);
 }
 
+/* the code comes back, or goes on, with its own r9 only if 'sym' is in the same
+   module: a library's function may have set another one */
+ST_FUNC void sym_inside(Sym *sym)
+{
+    ElfSym *esym = elfsym(sym);
+    if (esym && tcc_state->fdpic && !nocode_wanted)
+        esym->st_other |= ST_INSIDE;
+}
+
+static void load_base(void)
+{
+    ot(t2_mem_imm(T2_LDR, BASE, FP, in_fp(func_base_at)));
+    if (!nocode_wanted)
+        func_keeps_base = 1;
+}
+
 /* Calls the function 'sym'. 'outside' tells that it isn't in this file, as
-   far as the compiler has seen: a program made of several loaded parts would
-   have to go another way there. */
+   far as the compiler has seen. If it is also declared as a library's, r9 is
+   loaded again behind the call; else the linker refuses to take it from a
+   library. */
 static void call_sym(Sym *sym, int outside)
 {
-    (void)outside;
     greloc(cur_text_section, sym, ind, R_ARM_THM_PC22);
     ot(t2_b(1, -4)); /* bl */
+    if (tcc_state->fdpic && outside && sym->a.is_outside)
+        load_base();
+    else
+        sym_inside(sym);
     flags_free();
 }
 
@@ -927,11 +950,8 @@ static void call_ptr(int r, int keep)
             r = T2_LR;
     }
     ot(t2_bx(1, r));
-    if (tcc_state->fdpic) {
-        ot(t2_mem_imm(T2_LDR, BASE, FP, in_fp(func_base_at)));
-        if (!nocode_wanted)
-            func_keeps_base = 1;
-    }
+    if (tcc_state->fdpic)
+        load_base();
     flags_free();
 }
 

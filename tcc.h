@@ -535,6 +535,7 @@ struct SymAttr {
     addrtaken   : 1,
     nodebug     : 1,
     typalign    : 1, /* 'aligned' is from the type's name: a typedef */
+#define is_outside dllimport /* declared as what another module may have: a library's header */
 #define labelvla typalign /* of a label: an array of variable length is alive */
 #define floatparam typalign /* of an old-style parameter: a float, passed as a double */
     align8      : 1; /* of a structure: a member is aligned to 8 or more */
@@ -621,6 +622,7 @@ typedef struct DLLReference {
     int level;
     void *handle;
     unsigned char found, index;
+    unsigned str; /* its name in .dynstr */
     char name[1];
 } DLLReference;
 
@@ -768,6 +770,7 @@ struct sym_attr {
     unsigned char plt_thumb_stub:1;
     unsigned func_desc; /* where its descriptor is, and 1 */
     unsigned func_got; /* where the entry with the descriptor's address is */
+    int func_dyn; /* the loader makes the descriptor, for this symbol of .dynsym */
 #endif
 };
 
@@ -779,6 +782,9 @@ struct TCCState {
     unsigned char nocommon; /* if true, do not use common symbols for .bss data */
     unsigned char static_link; /* if true, static linking is performed */
     unsigned char static_pie; /* static, and can lie anywhere in memory */
+    unsigned char static_pie_said; /* by an option: no shared libraries */
+    unsigned soname_str; /* the library's name in .dynstr */
+    unsigned char shared_lib; /* -shared -mfdpic: a library, made as such a program is */
     unsigned stack_size, heap_size; /* wishes of a program for SOS, or 0 */
     unsigned char register_locals; /* -fregister-locals: the default */
     unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
@@ -925,8 +931,13 @@ struct TCCState {
     /* #pragma pack stack */
     int pack_stack[PACK_STACK_SIZE];
     int *pack_stack_ptr;
+    /* #pragma GCC visibility: 0 for none, else STV_* and 1 */
+    unsigned char vis_stack[PACK_STACK_SIZE];
+    int nb_vis;
     char **pragma_libs;
     int nb_pragma_libs;
+    char **undefs; /* -Wl,-u,<name> */
+    int nb_undefs;
 
     /* inline functions are stored as token lists and compiled last
        only if referenced */
@@ -1661,6 +1672,9 @@ ST_FUNC Section *small_section(TCCState *s1, int has_init);
 
 #ifndef ELF_OBJ_ONLY
 ST_FUNC int tcc_load_dll(TCCState *s1, int fd, const char *filename, int level);
+#ifdef TCC_TARGET_THUMB
+ST_FUNC int fdpic_load_lib(TCCState *s1, int fd);
+#endif
 ST_FUNC int tcc_load_ldscript(TCCState *s1, int fd);
 ST_FUNC void tccelf_add_crtbegin(TCCState *s1);
 ST_FUNC void tccelf_add_crtend(TCCState *s1);
@@ -1838,6 +1852,9 @@ ST_FUNC void gen_expr64(ExprValue *pe);
 ST_FUNC void gen_expr32(ExprValue *pe);
 ST_FUNC void asm_opcode(TCCState *s1, int opcode);
 ST_FUNC int asm_parse_regvar(int t);
+#ifdef TCC_TARGET_THUMB
+ST_FUNC void sym_inside(Sym *sym);
+#endif
 ST_FUNC void asm_compute_constraints(ASMOperand *operands, int nb_operands, int nb_outputs, const uint8_t *clobber_regs, int *pout_reg);
 ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier);
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs, int is_output, uint8_t *clobber_regs, int out_reg);
@@ -1862,6 +1879,9 @@ PUB_FUNC int tcc_get_dllexports(const char *filename, char **pp);
 # define ST_PE_STDCALL 0x40
 #endif
 #define ST_ASM_SET 0x04
+/* -mfdpic: somebody calls it, or jumps there, without loading r9 again. In an
+   object file that is an undefined name with STV_HIDDEN. */
+#define ST_INSIDE 0x08
 
 /* ------------ tccmacho.c ----------------- */
 #ifdef TCC_TARGET_MACHO

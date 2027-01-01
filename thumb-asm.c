@@ -492,6 +492,7 @@ static uint32_t asm_branch(int link, int cond)
             tcc_error("a label in another place must be without an offset");
         greloc(cur_text_section, e.sym, ind,
                link ? R_ARM_THM_PC22 : cond < 14 ? R_ARM_THM_JUMP19 : R_ARM_THM_JUMP24);
+        sym_inside(e.sym);
     }
     return cond < 14 ? t2_bcc(cond, off) : t2_b(link, off);
 }

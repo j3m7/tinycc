@@ -967,6 +967,9 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
     dynarray_reset(&s1->files, &s1->nb_files);
     dynarray_reset(&s1->target_deps, &s1->nb_target_deps);
     dynarray_reset(&s1->pragma_libs, &s1->nb_pragma_libs);
+#ifdef TCC_TARGET_THUMB
+    dynarray_reset(&s1->undefs, &s1->nb_undefs);
+#endif
     dynarray_reset(&s1->argv, &s1->argc);
     dynarray_reset(&s1->link_argv, &s1->link_argc);
     cstr_free(&s1->cmdline_defs);
@@ -991,9 +994,15 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         output_type |= TCC_OUTPUT_DYN;
 #endif
 #ifdef TCC_TARGET_THUMB
-    if (output_type == TCC_OUTPUT_DLL) { /* its code to call by would be ARM's */
+    if (output_type == TCC_OUTPUT_DLL) {
+        /* made as a program is, with one copy of its code for all who use it */
         TCCState *s1 = s;
-        return tcc_error_noabort("-shared isn't supported for this target");
+        if (!s->fdpic || s->static_link)
+            return tcc_error_noabort("-shared needs -mfdpic, and no -static");
+        if (!s->soname || !*s->soname || strchr(s->soname, '/'))
+            return tcc_error_noabort("-shared needs -soname=<name>: by it programs find the library");
+        s->shared_lib = 1;
+        output_type = TCC_OUTPUT_EXE;
     }
     /* a fixed address, or code and data at any distance: when both are asked
        for, it is an error; one that is only the default gives way */
@@ -1133,7 +1142,12 @@ static int tcc_add_binary(TCCState *s1, int flags, const char *filename, int fd)
                 ret = FILE_NOT_RECOGNIZED;
 #endif
         } else if (s1->static_pie)
+#ifdef TCC_TARGET_THUMB
+            ret = s1->static_pie_said ? tcc_error_noabort("a shared library, and -static-pie")
+                : s1->fdpic ? fdpic_load_lib(s1, fd) : FILE_NOT_RECOGNIZED;
+#else
             ret = FILE_NOT_RECOGNIZED;
+#endif
         else
             ret = tcc_load_dll(s1, fd, filename, (flags & AFF_REFERENCED_DLL) != 0);
         break;
@@ -1359,7 +1373,7 @@ LIBTCCAPI int tcc_add_library(TCCState *s, const char *libraryname)
         libraryname++;
     } else {
         const char * const *pp = libs;
-        if (s->static_link)
+        if (s->static_link && !(s->static_pie && s->fdpic && !s->static_pie_said))
             pp += sizeof(libs) / sizeof(*libs) - 2; /* only "%s/lib%s.a" */
         while (*pp) {
             int ret = tcc_add_library_internal(s, *pp,
@@ -1531,6 +1545,11 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
             s->znodelete = 1;
         } else if (link_option(&o, "version-script=")) {
             tcc_set_str(&s->version_script, o.arg);
+#ifdef TCC_TARGET_THUMB
+        } else if (link_option(&o, "undefined=|u=")) {
+            /* as if somebody used it: it is taken from an archive, or missing */
+            dynarray_add(&s->undefs, &s->nb_undefs, tcc_strdup(o.arg));
+#endif
 #ifdef TCC_TARGET_PE
         } else if (link_option(&o, "large-address-aware")) {
             s->pe_characteristics |= 0x20;
@@ -1613,6 +1632,7 @@ enum {
     TCC_OPTION_dumpversion,
     TCC_OPTION_d,
     TCC_OPTION_static,
+    TCC_OPTION_static_pie,
     TCC_OPTION_stack_size,
     TCC_OPTION_heap_size,
     TCC_OPTION_std,
@@ -1697,6 +1717,9 @@ static const TCCOption tcc_options[] = {
     { "dumpversion", TCC_OPTION_dumpversion, 0},
     { "d", TCC_OPTION_d, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "static", TCC_OPTION_static, 0 },
+#ifdef TCC_TARGET_THUMB
+    { "static-pie", TCC_OPTION_static_pie, 0 },
+#endif
 #ifdef TCC_TARGET_THUMB
     { "stack-size=", TCC_OPTION_stack_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "heap-size=", TCC_OPTION_heap_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
@@ -2046,6 +2069,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             break;
         case TCC_OPTION_static:
             s->static_link = 1;
+            break;
+        case TCC_OPTION_static_pie:
+            s->static_pie_said = 1;
             break;
         case TCC_OPTION_stack_size:
         case TCC_OPTION_heap_size:

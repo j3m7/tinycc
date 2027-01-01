@@ -49,6 +49,7 @@ struct sym_version {
 #define SOS_NOTE ".note.sos"
 #define SOS_NOTE_SIZE 28
 #define SOS_NOTE_HEAP 20
+#define SOS_NOTE_HASH 32 /* so many more in a library: its file's SHA-256, by whoever packs it */
 
 /* special flag to indicate that the section should not be linked to the other ones */
 #define SHF_PRIVATE 0x80000000
@@ -113,6 +114,14 @@ ST_FUNC void tccelf_new(TCCState *s)
         /* (make ro after relocation done with GNU_RELRO) */
         bounds_section = new_section(s, ".bounds", SHT_PROGBITS, shf_RELRO);
         lbounds_section = new_section(s, ".lbounds", SHT_PROGBITS, shf_RELRO);
+    }
+#endif
+
+#ifdef TCC_TARGET_THUMB
+    if (s->output_type == TCC_OUTPUT_EXE) {
+        int i;
+        for (i = 0; i < s->nb_undefs; i++)
+            set_global_sym(s, s->undefs[i], NULL, 0); /* SHN_UNDEF */
     }
 #endif
 
@@ -239,6 +248,8 @@ ST_FUNC void tccelf_end_file(TCCState *s1)
         else if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC && sym->st_shndx < SHN_LORESERVE)
             sym->st_value |= 1;
 #endif
+        if (sym->st_shndx != SHN_UNDEF)
+            sym->st_other &= ~ST_INSIDE; /* it is the same module */
         tr[i] = set_elf_sym(s, sym->st_value, sym->st_size, sym->st_info,
             sym->st_other, sym->st_shndx, (char*)s->link->data + sym->st_name);
     }
@@ -950,6 +961,12 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
     sym_bind = ELFW(ST_BIND)(info);
     sym_type = ELFW(ST_TYPE)(info);
     sym_vis = ELFW(ST_VISIBILITY)(other);
+#ifdef TCC_TARGET_THUMB
+    if (s1->fdpic && shndx == SHN_UNDEF && (sym_vis != STV_DEFAULT || (other & ST_INSIDE)))
+        /* That one file calls it as a function of the same module doesn't say
+           that the one that has it keeps it for itself. */
+        sym_vis = STV_DEFAULT, other = ST_INSIDE;
+#endif
 
     if (sym_bind != STB_LOCAL) {
         /* we search global or weak symbols */
@@ -1021,6 +1038,8 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
                 tcc_error_noabort("link symbol '%s' defined twice", name);
             }
         } else {
+            if (shndx == SHN_UNDEF)
+                other |= esym->st_other & ST_INSIDE;
             esym->st_other = other;
             if (shndx == SHN_UNDEF && ELFW(ST_BIND)(esym->st_info) != STB_WEAK)
                 sym_bind = STB_GLOBAL; /* wanted, and not only if it's there */
@@ -1625,7 +1644,7 @@ static struct sym_attr * put_got_entry(TCCState *s1, int dyn_reloc_type,
     name = (char *) symtab_section->link->data + sym->st_name;
     //printf("sym %d %s\n", need_plt_entry, name);
 
-    if (s1->dynsym) {
+    if (s1->dynsym && !s1->fdpic) { /* fdpic: pie_reloc() finds what each of them becomes */
 	if (ELFW(ST_BIND)(sym->st_info) == STB_LOCAL) {
 	    /* Hack alarm.  We don't want to emit dynamic symbols
 	       and symbol based relocs for STB_LOCAL symbols, but rather
@@ -3189,7 +3208,9 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
             ehdr.e_type = ET_DYN;
         else
             ehdr.e_type = ET_EXEC;
-        if (s1->elf_entryname)
+        if (s1->shared_lib)
+            ehdr.e_entry = 0;
+        else if (s1->elf_entryname)
             ehdr.e_entry = get_sym_addr(s1, s1->elf_entryname, 1, 0);
         else
             ehdr.e_entry = get_sym_addr(s1, "_start", !!(file_type & TCC_OUTPUT_EXE), 0);
@@ -3490,6 +3511,299 @@ static void alloc_sec_names(TCCState *s1, int is_obj);
    memory protection. The loader adds the program's address to the words that
    .rel.dyn names (R_ARM_RELATIVE only), all in the second one. */
 
+/* -mfdpic: modules. A program or a library takes names from libraries: the
+   loader finds them when the program starts. What is taken is an undefined
+   symbol in .dynsym, what a library offers a defined one. A function of another
+   module is called by a few instructions in the own code (fdpic_plt()), and the
+   address of a function that is in any .dynsym is that of a descriptor made by
+   the loader, as everybody has to see the same one. */
+
+/* Load the names that a library offers. In the symbols of dynsymtab_section
+   st_value is the library's number here. */
+ST_FUNC int fdpic_load_lib(TCCState *s1, int fd)
+{
+    ElfW(Ehdr) ehdr;
+    ElfW(Shdr) *shdr = NULL, *sh;
+    ElfW(Sym) *syms = NULL, *sym;
+    ElfW(Dyn) *dyn = NULL;
+    char *str = NULL;
+    const char *soname = NULL, *name;
+    unsigned long long size = lseek(fd, 0, SEEK_END);
+    unsigned long nb_syms = 0, nb_dyn = 0, str_size = 0, i;
+    int ret = -1, index;
+    DLLReference *ref;
+
+    lseek(fd, 0, SEEK_SET);
+    if (size < sizeof ehdr || full_read(fd, &ehdr, sizeof ehdr) != sizeof ehdr
+        || ehdr.e_ident[EI_DATA] != ELFDATA2LSB || ehdr.e_machine != EM_ARM || !tcc_object_check(&ehdr, NULL, size))
+        goto invalid;
+    if (ehdr.e_ident[EI_OSABI] != ELFOSABI_ARM_FDPIC)
+        return tcc_error_noabort("the library was made without -mfdpic");
+    if (ehdr.e_flags & EF_ARM_VFP_FLOAT)
+        return tcc_error_noabort("the library passes floats in registers of the FPU (-mfloat-abi=hard)");
+    shdr = load_data(fd, ehdr.e_shoff, sizeof *shdr * ehdr.e_shnum);
+    for (i = 1; i < ehdr.e_shnum; i++) {
+        sh = shdr + i;
+        if (sh->sh_type != SHT_DYNAMIC && sh->sh_type != SHT_DYNSYM && sh->sh_type != SHT_STRTAB)
+            continue;
+        if (sh->sh_link >= ehdr.e_shnum || sh->sh_offset > size || sh->sh_size > size - sh->sh_offset)
+            goto invalid;
+        if (sh->sh_type == SHT_DYNAMIC && !dyn) {
+            nb_dyn = sh->sh_size / sizeof *dyn;
+            dyn = load_data(fd, sh->sh_offset, sh->sh_size);
+        } else if (sh->sh_type == SHT_DYNSYM && !syms) {
+            nb_syms = sh->sh_size / sizeof *syms;
+            syms = load_data(fd, sh->sh_offset, sh->sh_size);
+            sh = shdr + sh->sh_link;
+            if (sh->sh_type != SHT_STRTAB || sh->sh_offset > size || sh->sh_size > size - sh->sh_offset)
+                goto invalid;
+            str_size = sh->sh_size;
+            str = load_data(fd, sh->sh_offset, sh->sh_size);
+            if (!str_size || str[str_size - 1])
+                goto invalid;
+        }
+    }
+    if (!dyn || !syms)
+        goto invalid;
+    for (i = 0; i < nb_dyn && dyn[i].d_tag != DT_NULL; i++)
+        if (dyn[i].d_tag == DT_SONAME) {
+            if (dyn[i].d_un.d_val >= str_size)
+                goto invalid;
+            soname = str + dyn[i].d_un.d_val;
+        }
+    if (!soname || !*soname || strchr(soname, '/')) {
+        tcc_error_noabort("the library doesn't say by which name it is found (-soname)");
+        goto the_end;
+    }
+    ref = tcc_add_dllref(s1, soname, 1);
+    ret = 0;
+    if (ref->found)
+        goto the_end;
+    for (i = 1; i < nb_syms; i++) {
+        sym = syms + i;
+        if (sym->st_name >= str_size)
+            goto invalid;
+        name = str + sym->st_name;
+        if (sym->st_shndx == SHN_UNDEF || ELFW(ST_BIND)(sym->st_info) == STB_LOCAL || !*name)
+            continue;
+        index = find_elf_sym(s1->dynsymtab_section, name);
+        if (index) {
+            index = ((ElfW(Sym) *)s1->dynsymtab_section->data)[index].st_value;
+            ret = tcc_error_noabort("'%s' is also in %s", name, s1->loaded_dlls[index - 1]->name);
+            goto the_end;
+        }
+        set_elf_sym(s1->dynsymtab_section, ref->index, sym->st_size, sym->st_info, 0, SHN_ABS, name);
+    }
+    goto the_end;
+ invalid:
+    ret = tcc_error_noabort("not a library, or damaged");
+ the_end:
+    tcc_free(shdr);
+    tcc_free(syms);
+    tcc_free(dyn);
+    tcc_free(str);
+    return ret;
+}
+
+/* Does this library offer a global name of its own? All of them, or those in
+   the list of -Wl,--version-script=<file>, { global: name; ... local: *; }; */
+static int fdpic_offers(TCCState *s1, const char *name)
+{
+    struct version_def *def = ver_def;
+    if (!def) /* without a list all but the compiler's own functions, which every module has */
+        return strncmp(name, "__aeabi_", 8) && strncmp(name, "__thumb_", 8);
+    return check_version(name, def->global_pat, 0)
+        || check_version(name, def->global[elf_hash((const unsigned char *)name) % N_VERSION_HASH], 1);
+}
+
+/* Fill .dynsym with what is offered and what is taken. From the symbol 'own' on
+   they are the linker's: _end and the like, which each module has. */
+static void fdpic_bind(TCCState *s1, int own)
+{
+    ElfW(Sym) *sym, *other;
+    int i, n = symtab_section->data_offset / sizeof *sym, lib, index;
+
+    if (s1->shared_lib && s1->version_script) {
+        struct version_def_list *item;
+        tcc_load_version_script(s1);
+        if (ver_def && ver_def->version)
+            tcc_error_noabort("%s: names can't have versions", s1->version_script);
+        for (i = 0; ver_def && i < N_VERSION_HASH; i++)
+            for (item = ver_def->global[i]; item; item = item->next) {
+                sym = (ElfW(Sym) *)symtab_section->data + find_elf_sym(symtab_section, item->name);
+                if (sym->st_shndx == SHN_UNDEF || ELFW(ST_VISIBILITY)(sym->st_other) != STV_DEFAULT)
+                    tcc_error_noabort("'%s' is in the list of names to offer, and %s", item->name,
+                        sym->st_shndx == SHN_UNDEF ? "isn't in the library" : "is hidden");
+            }
+    }
+    for (i = 1; i < n; i++) {
+        const char *name;
+        sym = (ElfW(Sym) *)symtab_section->data + i;
+        name = (char *)symtab_section->link->data + sym->st_name;
+        if (ELFW(ST_BIND)(sym->st_info) == STB_LOCAL)
+            continue;
+        if (sym->st_shndx == SHN_UNDEF) {
+            lib = find_elf_sym(s1->dynsymtab_section, name);
+            if (!lib)
+                continue;
+            other = (ElfW(Sym) *)s1->dynsymtab_section->data + lib;
+            s1->loaded_dlls[other->st_value - 1]->level = 0; /* it is needed */
+            /* the kind is the library's, the program's own file may not know it */
+            sym->st_info = ELFW(ST_INFO)(ELFW(ST_BIND)(sym->st_info), ELFW(ST_TYPE)(other->st_info));
+        } else if (!s1->shared_lib || i >= own || get_sym_attr(s1, i, 1)->linker_sym || sym->st_shndx >= SHN_LORESERVE
+                   || ELFW(ST_VISIBILITY)(sym->st_other) != STV_DEFAULT || !fdpic_offers(s1, name))
+            continue;
+        if (!s1->dynsym) {
+            s1->dynsym = new_symtab(s1, ".dynsym", SHT_DYNSYM, SHF_ALLOC, ".dynstr", ".hash", SHF_ALLOC);
+            s1->dynsym->sh_info = 1; /* none of them is local */
+        }
+        index = put_elf_sym(s1->dynsym, sym->st_value, sym->st_size, sym->st_info, 0, sym->st_shndx, name);
+        get_sym_attr(s1, i, 1)->dyn_index = index;
+    }
+}
+
+/* Does this undefined name come from a library? */
+static int from_lib(TCCState *s1, int sym_index)
+{
+    struct sym_attr *attr = get_sym_attr(s1, sym_index, 0);
+    return attr && attr->dyn_index && ((ElfW(Sym) *)symtab_section->data)[sym_index].st_shndx == SHN_UNDEF;
+}
+
+/* A function of a library is called here. It returns to its caller, which
+   loads its r9 again. The descriptor is this module's own. */
+#define FDPIC_PLT_SIZE 16
+static int func_desc(TCCState *s1, int sym_index);
+
+static int fdpic_plt(TCCState *s1, int sym_index)
+{
+    struct sym_attr *attr = get_sym_attr(s1, sym_index, 1);
+    unsigned char *p;
+    char name[200];
+
+    if (attr->plt_sym)
+        return attr->plt_sym;
+    if (!s1->plt) {
+        s1->plt = new_section(s1, ".plt", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR);
+        s1->plt->sh_addralign = 4;
+    }
+    attr->plt_offset = s1->plt->data_offset;
+    func_desc(s1, sym_index);
+    p = section_ptr_add(s1->plt, FDPIC_PLT_SIZE);
+    write16le(p, 0xf240), write16le(p + 2, 0x0c00); /* movw ip, #<descriptor> - r9 */
+    write16le(p + 4, 0x44cc);                       /* add ip, r9 */
+    write16le(p + 6, 0xf8dc), write16le(p + 8, 0x9004);   /* ldr.w r9, [ip, #4] */
+    write16le(p + 10, 0xf8dc), write16le(p + 12, 0xf000); /* ldr.w pc, [ip] */
+    write16le(p + 14, 0xbf00);
+    put_elf_reloc(symtab_section, s1->plt, attr->plt_offset, R_ARM_THM_FUNCDESC_BREL, sym_index);
+    snprintf(name, sizeof name, "%s@plt", (char *)symtab_section->link->data
+        + ((ElfW(Sym) *)symtab_section->data)[sym_index].st_name);
+    /* (the table of these attributes can have moved) */
+    return get_sym_attr(s1, sym_index, 1)->plt_sym = put_elf_sym(symtab_section, s1->plt->data_offset - FDPIC_PLT_SIZE + 1,
+        FDPIC_PLT_SIZE, ELFW(ST_INFO)(STB_LOCAL, STT_FUNC), 0, s1->plt->sh_num, name);
+}
+
+/* Is a name that comes from a library used in a way that leads there? */
+static void fdpic_check_taken(TCCState *s1)
+{
+    int i, type, index, func, ok;
+    Section *s, *sr;
+    ElfW_Rel *rel;
+
+    for (i = 1; i < s1->nb_sections; i++) {
+        sr = s1->sections[i];
+        if (sr->sh_type != SHT_RELX || sr->link != symtab_section || !sr->sh_info)
+            continue;
+        s = s1->sections[sr->sh_info];
+        if (!(s->sh_flags & SHF_ALLOC))
+            continue;
+        for_each_elem(sr, 0, rel, ElfW_Rel) {
+            ElfW(Sym) *sym;
+            const char *name;
+            index = ELFW(R_SYM)(rel->r_info);
+            if (!from_lib(s1, index))
+                continue;
+            sym = (ElfW(Sym) *)symtab_section->data + index;
+            name = (char *)symtab_section->link->data + sym->st_name;
+            func = ELFW(ST_TYPE)(sym->st_info) == STT_FUNC;
+            switch (type = ELFW(R_TYPE)(rel->r_info)) {
+            case R_ARM_NONE:
+                continue;
+            case R_ARM_THM_PC22:
+                ok = func && !(sym->st_other & ST_INSIDE);
+                break;
+            case R_ARM_FUNCDESC:
+            case R_ARM_THM_FUNCDESC_GOT:
+            case R_ARM_THM_FUNCDESC_BREL:
+                ok = func;
+                break;
+            case R_DATA_PTR:
+            case R_ARM_TARGET1:
+            case R_ARM_THM_GOT_BREL12:
+                ok = !func;
+                break;
+            default:
+                ok = 0;
+            }
+            if (!ok) {
+                int lib = find_elf_sym(s1->dynsymtab_section, name);
+                lib = ((ElfW(Sym) *)s1->dynsymtab_section->data)[lib].st_value;
+                tcc_error_noabort("%s+0x%x: '%s' is in %s, and isn't used so here: it has to be declared"
+                    " by the library's header", s->name, (int)rel->r_offset, name, s1->loaded_dlls[lib - 1]->name);
+                break;
+            }
+        }
+    }
+}
+
+/* Which symbol of .dynsym, if any, has the loader to make the descriptor for?
+   A function can have a name that is offered and others that aren't. */
+static int func_dyn(TCCState *s1, int sym_index)
+{
+    ElfW(Sym) *syms = (ElfW(Sym) *)symtab_section->data, *sym = syms + sym_index, *other;
+    struct sym_attr *attr = get_sym_attr(s1, sym_index, 1), *a;
+    int i, n = symtab_section->data_offset / sizeof *syms;
+
+    if (attr->func_dyn || !s1->dynsym)
+        return attr->func_dyn;
+    if (attr->dyn_index)
+        return attr->func_dyn = attr->dyn_index;
+    if (s1->shared_lib && sym->st_shndx != SHN_UNDEF)
+        for (i = 1; i < n; i++) {
+            other = syms + i;
+            if (other->st_shndx == sym->st_shndx && other->st_value == sym->st_value
+                && (a = get_sym_attr(s1, i, 0)) && a->dyn_index)
+                return attr->func_dyn = a->dyn_index;
+        }
+    return 0;
+}
+
+/* Put the tags of .dynamic. This is called twice: to know the size, and when the
+   addresses are known. */
+static void pie_dynamic(TCCState *s1, Section *dynamic, Section *dynrel)
+{
+    int i;
+
+    dynamic->data_offset = 0;
+    if (s1->dynsym) {
+        for (i = 0; i < s1->nb_loaded_dlls; i++)
+            if (s1->loaded_dlls[i]->level == 0)
+                put_dt(dynamic, DT_NEEDED, s1->loaded_dlls[i]->str);
+        if (s1->shared_lib)
+            put_dt(dynamic, DT_SONAME, s1->soname_str);
+        put_dt(dynamic, DT_HASH, s1->dynsym->hash->sh_addr);
+        put_dt(dynamic, DT_STRTAB, s1->dynsym->link->sh_addr);
+        put_dt(dynamic, DT_SYMTAB, s1->dynsym->sh_addr);
+        put_dt(dynamic, DT_STRSZ, s1->dynsym->link->sh_size);
+        put_dt(dynamic, DT_SYMENT, sizeof(ElfW(Sym)));
+    }
+    put_dt(dynamic, DT_REL, dynrel->sh_addr);
+    put_dt(dynamic, DT_RELSZ, dynrel->sh_size);
+    put_dt(dynamic, DT_RELENT, sizeof(ElfW_Rel));
+    if (s1->fdpic)
+        put_dt(dynamic, DT_PLTGOT, s1->got->sh_addr);
+    put_dt(dynamic, DT_NULL, 0);
+}
+
 /* Has the loader to add to this word? */
 static int pie_reloc(TCCState *s1, ElfW_Rel *rel)
 {
@@ -3499,7 +3813,7 @@ static int pie_reloc(TCCState *s1, ElfW_Rel *rel)
     /* weak symbols that nobody defines are 0, everywhere */
     return (type == R_DATA_PTR || type == R_ARM_TARGET1 || type == R_GLOB_DAT
             || type == R_ARM_FUNCDESC || type == R_ARM_FUNCDESC_VALUE)
-        && sym->st_shndx != SHN_UNDEF && sym->st_shndx != SHN_ABS;
+        && (sym->st_shndx != SHN_UNDEF || from_lib(s1, ELFW(R_SYM)(rel->r_info))) && sym->st_shndx != SHN_ABS;
 }
 
 /* Count these words and make the sections that have any writable. */
@@ -3564,7 +3878,7 @@ static int func_desc(TCCState *s1, int sym_index)
 
     if (attr->func_desc)
         return attr->func_desc;
-    if (s1->func_descs->reloc)
+    if (s1->func_descs->reloc && sym->st_shndx != SHN_UNDEF)
         for_each_elem(s1->func_descs->reloc, 0, rel, ElfW_Rel) {
             other = syms + ELFW(R_SYM)(rel->r_info);
             if (other->st_shndx == sym->st_shndx && other->st_value == sym->st_value)
@@ -3591,6 +3905,11 @@ static void make_func_descs(TCCState *s1)
             int type = ELFW(R_TYPE)(rel->r_info), sym_index = ELFW(R_SYM)(rel->r_info), defined;
             ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + sym_index;
 
+            if (type == R_ARM_THM_PC22 && from_lib(s1, sym_index)) {
+                int plt_sym = fdpic_plt(s1, sym_index);
+                rel->r_info = ELFW(R_INFO)(plt_sym, type);
+                continue;
+            }
             if (type != R_ARM_FUNCDESC && type != R_ARM_THM_FUNCDESC_BREL && type != R_ARM_THM_FUNCDESC_GOT)
                 continue;
             defined = sym->st_shndx != SHN_UNDEF;
@@ -3600,7 +3919,11 @@ static void make_func_descs(TCCState *s1)
                     (char *)symtab_section->link->data + sym->st_name);
                 continue;
             }
-            if (defined)
+            if (func_dyn(s1, sym_index)) {
+                /* the linker makes a load from the table of the first two instructions */
+                if (type == R_ARM_THM_FUNCDESC_BREL)
+                    type = R_ARM_THM_FUNCDESC_GOT;
+            } else if (defined)
                 func_desc(s1, sym_index);
             if (type == R_ARM_THM_FUNCDESC_GOT && !get_sym_attr(s1, sym_index, 1)->func_got) {
                 get_sym_attr(s1, sym_index, 1)->func_got = s1->got->data_offset;
@@ -3667,14 +3990,20 @@ static void check_sides(TCCState *s1)
     }
 }
 
-/* -mfdpic: which of the two sides an address moves with. R_ARM_RELATIVE leaves
+/* -mfdpic: what the loader has to do. For an address in this module, which of
+   the two sides it moves with. R_ARM_RELATIVE leaves
    that to where it lies, but the end of the last constant can be the first
    variable's address, and one before an array lies anywhere. */
 static int fdpic_relative(TCCState *s1, ElfW_Rel *rel)
 {
     ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + ELFW(R_SYM)(rel->r_info);
-    int type = ELFW(R_TYPE)(rel->r_info);
+    int type = ELFW(R_TYPE)(rel->r_info), index = ELFW(R_SYM)(rel->r_info);
+    struct sym_attr *attr = get_sym_attr(s1, index, 0);
 
+    if (type == R_ARM_FUNCDESC && attr && attr->func_dyn)
+        return ELFW(R_INFO)(attr->func_dyn, type);
+    if (from_lib(s1, index))
+        return ELFW(R_INFO)(attr->dyn_index, type == R_ARM_TARGET1 ? R_DATA_PTR : type);
     if (type == R_ARM_FUNCDESC_VALUE)
         return type;
     if (type == R_ARM_FUNCDESC || (s1->sections[sym->st_shndx]->sh_flags & SHF_WRITE))
@@ -3698,8 +4027,7 @@ static void pie_fill_relocs(TCCState *s1, Section *dyn)
         for_each_elem(sr, 0, rel, ElfW_Rel)
             if (pie_reloc(s1, rel)) {
                 out->r_offset = s->sh_addr + rel->r_offset;
-                out->r_info = ELFW(R_INFO)(0, s1->fdpic ? fdpic_relative(s1, rel)
-                    : R_RELATIVE);
+                out->r_info = s1->fdpic ? fdpic_relative(s1, rel) : ELFW(R_INFO)(0, R_RELATIVE);
                 ++out;
             }
     }
@@ -3708,7 +4036,7 @@ static void pie_fill_relocs(TCCState *s1, Section *dyn)
 static int elf_output_pie(TCCState *s1, const char *filename)
 {
     unsigned long long total = 0;
-    int i, count, ret = -1, *sec_order = NULL;
+    int i, own, count, ret = -1, *sec_order = NULL;
     struct dyn_inf dyninf = {0};
     Section *s, *dynrel, *dynamic;
     ElfW(Sym) *sym;
@@ -3719,8 +4047,13 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     }
     create_arm_attribute_section(s1);
     tcc_add_runtime(s1);
+    own = symtab_section->data_offset / sizeof *sym;
     resolve_common_syms(s1);
     if (s1->fdpic) {
+        fdpic_bind(s1, own);
+        fdpic_check_taken(s1);
+        if (s1->nb_errors)
+            goto the_end;
         i = build_got(s1);
         build_got_entries(s1, i);
         make_func_descs(s1);
@@ -3730,8 +4063,9 @@ static int elf_output_pie(TCCState *s1, const char *filename)
         goto the_end;
 
     s = have_section(s1, SOS_NOTE);
-    if (s && s->data_offset != SOS_NOTE_SIZE) {
-        tcc_error_noabort("%s has not %d bytes", SOS_NOTE, SOS_NOTE_SIZE);
+    i = SOS_NOTE_SIZE + (s1->shared_lib ? SOS_NOTE_HASH : 0);
+    if (s && s->data_offset != i) {
+        tcc_error_noabort("%s has not %d bytes", SOS_NOTE, i);
         goto the_end;
     }
     if (s && s->sh_addralign < 4)
@@ -3754,7 +4088,16 @@ static int elf_output_pie(TCCState *s1, const char *filename)
         }
         if (s->sh_type == SHT_NOBITS) /* what isn't in the file is written */
             s->sh_flags = SHF_ALLOC | SHF_WRITE;
+        if (s1->shared_lib && s->data_offset && (s->sh_type == SHT_INIT_ARRAY || s->sh_type == SHT_FINI_ARRAY
+                || s->sh_type == SHT_PREINIT_ARRAY)) {
+            tcc_error_noabort("section '%s': a library can't have constructors or destructors", s->name);
+            goto the_end;
+        }
     }
+    /* the code finds what is in .data.rel.ro from r9 (sym_place()), also when no address is in it at all */
+    dynrel = s1->fdpic ? have_section(s1, ".data.rel.ro") : NULL;
+    if (dynrel)
+        dynrel->sh_flags |= SHF_WRITE;
     count = pie_count_relocs(s1);
     if (count < 0)
         goto the_end;
@@ -3778,7 +4121,19 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     section_ptr_add(dynrel, count * sizeof(ElfW_Rel));
     dynamic = new_section(s1, ".dynamic", SHT_DYNAMIC, SHF_ALLOC);
     dynamic->sh_entsize = sizeof(ElfW(Dyn));
-    section_ptr_add(dynamic, (4 + s1->fdpic) * sizeof(ElfW(Dyn)));
+    if (s1->shared_lib && !s1->dynsym) {
+        tcc_error_noabort("the library offers no name");
+        goto the_end;
+    }
+    if (s1->dynsym) {
+        for (i = 0; i < s1->nb_loaded_dlls; i++)
+            if (s1->loaded_dlls[i]->level == 0)
+                s1->loaded_dlls[i]->str = put_elf_str(s1->dynsym->link, s1->loaded_dlls[i]->name);
+        if (s1->shared_lib)
+            s1->soname_str = put_elf_str(s1->dynsym->link, s1->soname);
+        dynamic->link = s1->dynsym->link;
+    }
+    pie_dynamic(s1, dynamic, dynrel);
     dyninf.dynamic = dynamic;
 
     set_sec_sizes(s1);
@@ -3832,6 +4187,8 @@ static int elf_output_pie(TCCState *s1, const char *filename)
         ((ElfW(Sym) *)symtab_section->data)[i].st_value = end - data_section->sh_addr;
     }
     relocate_syms(s1, s1->symtab, 0);
+    if (s1->dynsym)
+        relocate_syms(s1, s1->dynsym, 2);
     if (s1->nb_errors)
         goto the_end;
     relocate_sections(s1);
@@ -3840,13 +4197,9 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     if (s1->nb_errors)
         goto the_end;
     pie_fill_relocs(s1, dynrel);
-    dynamic->data_offset = 0;
-    put_dt(dynamic, DT_REL, dynrel->sh_addr);
-    put_dt(dynamic, DT_RELSZ, dynrel->sh_size);
-    put_dt(dynamic, DT_RELENT, sizeof(ElfW_Rel));
-    if (s1->fdpic)
-        put_dt(dynamic, DT_PLTGOT, s1->got->sh_addr);
-    put_dt(dynamic, DT_NULL, 0);
+    pie_dynamic(s1, dynamic, dynrel);
+    for_each_elem(symtab_section, 1, sym, ElfW(Sym))
+        sym->st_other &= ~ST_INSIDE;
 
     reorder_sections(s1, sec_order);
     ret = tcc_write_elf_file(s1, filename, dyninf.phnum, dyninf.phdr);
@@ -4073,6 +4426,17 @@ static int elf_output_obj(TCCState *s1, const char *filename)
     /* lets a linker see that other files are for something else */
     if (!have_section(s1, ".ARM.attributes"))
         create_arm_attribute_section(s1);
+#endif
+#ifdef TCC_TARGET_THUMB
+    if (s1->fdpic) {
+        ElfW(Sym) *sym;
+        for_each_elem(symtab_section, 1, sym, ElfW(Sym))
+            if (sym->st_other & ST_INSIDE) {
+                sym->st_other &= ~ST_INSIDE;
+                if (sym->st_shndx == SHN_UNDEF)
+                    sym->st_other |= STV_HIDDEN;
+            }
+    }
 #endif
     /* Allocate strings for section names */
     alloc_sec_names(s1, 1);
