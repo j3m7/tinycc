@@ -2128,8 +2128,15 @@ ST_FUNC void tccelf_add_crtbegin(TCCState *s1)
     else
         tcc_add_crt(s1, "crtbegin_dynamic.o");
 #else
+# ifdef TCC_TARGET_THUMB
+    /* the run time library uses the RP2350's coprocessor for doubles only if
+       the start file says so by __thumb_has() (lib/thumb-has.S) */
+    if (s1->output_type != TCC_OUTPUT_DLL)
+        tcc_add_crt(s1, s1->no_dcp ? "crt1-no-dcp.o" : "crt1.o");
+# else
     if (s1->output_type != TCC_OUTPUT_DLL)
         tcc_add_crt(s1, "crt1.o");
+# endif
 # ifndef TCC_TARGET_THUMB /* has one file only */
     tcc_add_crt(s1, "crti.o");
 # endif

@@ -791,6 +791,7 @@ struct TCCState {
     unsigned char register_locals; /* -fregister-locals: the default */
     unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
     unsigned char fdpic_said; /* by an option, so it isn't the default */
+    unsigned char no_dcp; /* -mno-dcp: a start file that leaves the coprocessor alone */
     unsigned char plain_atomics; /* -mplain-atomics: see lib/thumb-atomic.S */
     unsigned small_data; /* the largest variable that lies near r9, in bytes */
     unsigned near_data; /* so far behind r9 one instruction reaches the smallest ones; 0: none is used so */

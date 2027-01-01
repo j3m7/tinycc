@@ -2193,6 +2193,10 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
                 s->fdpic_said = 1;
                 continue;
             }
+            if (!strcmp(optarg, "dcp") || !strcmp(optarg, "no-dcp")) {
+                s->no_dcp = optarg[0] == 'n';
+                continue;
+            }
             if (!strcmp(optarg, "plain-atomics") || !strcmp(optarg, "no-plain-atomics")) {
                 s->plain_atomics = optarg[0] == 'p';
                 continue;

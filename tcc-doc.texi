@@ -295,6 +295,25 @@ each function live in registers: of those with a type of one word, whose address
 isn't taken, the ones that are used most, where a loop counts more. None does in
 a function that has @code{asm} or calls @code{setjmp}, nor with @option{-g}.
 
+@item -mplain-atomics
+For Thumb: link atomic operations that are plain loads and stores, from
+@file{thumb-plain-atomics.a}. They work in memory where @code{strex} never
+succeeds, such as the RP2350's PSRAM, and are not atomic: only for programs
+whose variables nobody else writes to, no second thread or core and no
+interrupt. Off by default. It does nothing with @option{-nostdlib}.
+
+@item -mno-dcp
+For Thumb: start the program with @file{crt1-no-dcp.o} instead of
+@file{crt1.o}. The run time library computes doubles with the RP2350's
+coprocessor only if the start file says that it may, by a call of
+@code{__thumb_has(1)}; @file{crt1-no-dcp.o} is one that doesn't. Both files are
+the system's, not part of TinyCC.
+
+@item -mno-fdpic
+For Thumb: code and data in one piece. With @option{-mfdpic} they lie at any
+distance, and whoever starts the program sets @code{r9} to where its data is.
+The default is chosen when TinyCC is built, by @code{CONFIG_TCC_FDPIC}.
+
 @item -freverse-funcargs
 Evaluate function arguments right to left.
 
