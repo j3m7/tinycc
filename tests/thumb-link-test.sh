@@ -37,7 +37,14 @@ sed -i 's/1, 0, 0$/1, 0, 0x80000001/' start.S; yes "the mark beside others" -pri
 sed -i 's/0x80000001$/0/' start.S
 no "the mark with -static" "not with -static" -private-code -static a.c; no "the mark with -r" "not with -r" -private-code -r a.c
 $t -B"$b" -private-code -c a.c -o pa.o 2> log; grep -q "say it again when linking" log || { echo "WRONG: no word about the mark with -c: $(cat log)"; bad=1; }
-sed -i '/note/,$d' start.S; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c; no "the mark without a note" "note.sos" -private-code a.c
+# the mark of a program that may run command lines, in the same way; a library can't have it
+yes "the other mark" -runs-lines -heap-size=0x5000 a.c; [ "$(third)" = " 00005000 20000000" ] || { echo "WRONG: the other mark: $(third)"; bad=1; }
+yes "both marks" -runs-lines -private-code a.c; [ "$(third)" = " 00000000 60000000" ] || { echo "WRONG: both marks: $(third)"; bad=1; }
+no "the other mark with -static" "not with -static" -runs-lines -static a.c; no "the other mark with -r" "not with -r" -runs-lines -r a.c
+no "the other mark with -shared" "not with -shared" -mfdpic -shared -Wl,-soname=a.so -runs-lines a.c
+$t -B"$b" -runs-lines -c a.c -o pa.o 2> log; grep -q "say it again when linking" log || { echo "WRONG: no word about the other mark with -c: $(cat log)"; bad=1; }
+{ echo '#pragma comment(option, "-runs-lines")'; cat a.c; } > pragma.c; no "the other mark from a source" "for the command line" pragma.c
+sed -i '/note/,$d' start.S; no "the other mark without a note" "note.sos" -runs-lines a.c; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c; no "the mark without a note" "note.sos" -private-code a.c
 # what the system would refuse is refused here
 printf '.text\n.global _start\n.type _start, %%function\n_start: b .\n' > start.S
 echo 'char a[0x60000000], b[0x60000000], c[0x40000000];' > big.c; no "3.5 GB in a file" "too large" big.c

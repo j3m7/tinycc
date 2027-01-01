@@ -1816,8 +1816,12 @@ static int pragma_parse(TCCState *s1)
         if (t == TOK_lib) {
             dynarray_add(&s1->pragma_libs, &s1->nb_pragma_libs, p);
         } else {
-            if (t == TOK_option)
+            if (t == TOK_option) {
+                int runs_lines = s1->runs_lines;
                 tcc_set_options(s1, p);
+                if (s1->runs_lines != runs_lines) /* whoever builds a program says so, not its source */
+                    tcc_error("-runs-lines is for the command line, not for '#pragma comment'");
+            }
             tcc_free(p);
         }
 
