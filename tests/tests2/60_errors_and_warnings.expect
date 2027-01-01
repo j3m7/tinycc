@@ -314,3 +314,6 @@ bar 15 12 34
 
 [test_for_head]
 60_errors_and_warnings.c:724: error: ')' expected (got '{')
+
+[test_end_behind_arrow]
+60_errors_and_warnings.c:733: error: field name expected

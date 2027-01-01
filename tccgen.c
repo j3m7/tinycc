@@ -4293,6 +4293,8 @@ static Sym * find_field (CType *type, int v, int *cumofs)
 {
     Sym *s = type->ref;
     int v1 = v | SYM_FIELD;
+    if (v == TOK_EOF) /* it has all bits, SYM_FIELD too */
+        expect("field name");
     if (!(v & SYM_FIELD)) { /* top-level call */
         if ((type->t & VT_BTYPE) != VT_STRUCT)
             expect("struct or union");

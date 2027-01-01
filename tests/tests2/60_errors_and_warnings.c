@@ -726,4 +726,10 @@ int f(int n)
     }
     return n;
 }
+
+#elif defined test_end_behind_arrow
+
+struct s { int a; };
+int f(struct s *s) { return _Generic(1, int: s->); }
+
 #endif
