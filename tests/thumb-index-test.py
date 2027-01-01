@@ -26,7 +26,7 @@ def program(seed):
         if r < .76: return f"(({u(*place(d + 1))}) & 7)"
         if r < .82: return f"({idx(d + 1)} ? {idx(d + 1)} : {idx(d + 1)})"
         if r < .86: return f"(int)({R.choice(['char', 'short', 'unsigned char', 'long long'])}){idx(d + 1)}"
-        return R.choice(["(i + 1 & 7)", "(j ^ 1)", "(7 - k)", "(unsigned)i", "(i * 1)", "(k + 0)"])
+        return R.choice(["(i + 1 & 7)", "(j ^ 1)", "(7 - k & 7)", "(unsigned)i", "(i * 1)", "(k + 0)"])
     def struct(d): return R.choice(["(*s)", "s[0]", "S[1]", "(*s->next)", f"S[{idx(d + 1)} % 3]", "(*(struct s *)((char *)S + sizeof *s))", "(s + 1)[-1]", "l"])
     def place(d=0): # an lvalue and its type
         r = R.random()

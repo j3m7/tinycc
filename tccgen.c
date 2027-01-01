@@ -4057,8 +4057,14 @@ ST_FUNC void vstore(void)
             }
 
 #ifdef NB_VAR_REGS
-            if ((r = var_reg(vtop - 1)) >= 0)
+            if ((r = var_reg(vtop - 1)) >= 0) {
                 var_changes(r, 2);
+                if (gen_direct(r)) {
+                    vswap();
+                    vtop--;
+                    return;
+                }
+            }
 #endif
             r = vtop->r & VT_VALMASK;
             /* two word case handling :

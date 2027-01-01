@@ -374,11 +374,16 @@ static struct jump *add_jump(int at, int to, int cond, int size)
     return j;
 }
 
+/* The last instruction, and what was known of the flags before it, as long as
+   nothing comes behind it and nothing jumps there. 'end' is 0 when there is
+   none. */
+static struct { int at, end, flags, lost; uint32_t x; } last;
+
 /* output an instruction, a short one if there is one */
 static void ot(uint32_t x)
 {
     uint32_t n, a = x >> 16;
-    int op = a >> 5 & 15, dp, s;
+    int op = a >> 5 & 15, dp, s, at = ind, in_it = it_left_gen, was = flags, lost = flags_lost;
 
     if (nocode_wanted || x == T2_NO) {
         emit(x);
@@ -403,6 +408,53 @@ static void ot(uint32_t x)
     else if ((x & ~0xffu) == 0xbf00 && x & 15)
         for (it_left_gen = 4; !(x & 1); x >>= 1)
             it_left_gen--;
+    last.at = at, last.end = in_it ? 0 : ind, last.flags = was, last.lost = lost, last.x = x;
+}
+
+/* Instruction x with rd in the place of rt, if rt is all that it changes (beside
+   the flags) and not read for having a part of it kept. 0 for any other. */
+static uint32_t with_result(uint32_t x, int rt, int rd)
+{
+    uint32_t a = x >> 16;
+    int at = 8;
+
+    if (((a & 0xfa00) == 0xf000 && !(x & 0x8000)) || (a & 0xfe00) == 0xea00) {
+        /* an operation with two registers or a constant */
+    } else if ((a & 0xfa00) == 0xf200 && !(x & 0x8000)) {
+        a &= 0xfbf0;
+        if (a != 0xf200 && a != 0xf2a0 && a != 0xf340 && a != 0xf3c0)
+            return 0; /* not addw, subw, sbfx, ubfx */
+    } else if ((a & 0xff80) == 0xfa00 && (x & 0xf000) == 0xf000) {
+        /* a shift by a register, or an extension */
+    } else if ((a & 0xfff0) == 0xfb00 || (a & 0xffd0) == 0xfb90) {
+        /* mul, mla, mls; sdiv, udiv */
+    } else if ((a & 0xfe10) == 0xf810 && (a & 0x60) != 0x60) {
+        if ((a & 0xf) == T2_PC || (!(a & 0x80) && (x & 0xfc0) && (x & 0xf00) != 0xc00))
+            return 0; /* a load from the code, or one that changes its base */
+        at = 12;
+    } else
+        return 0;
+    return (x >> at & 15) == (uint32_t)rt ? (x & ~(15u << at)) | (uint32_t)rd << at : 0;
+}
+
+static int used_once(int r);
+
+/* The value on top goes to the register of a variable, v (TREG_...). If the last
+   instruction made it and nothing else wants it from where it is, that one puts
+   it there itself. */
+ST_FUNC int gen_direct(int v)
+{
+    uint32_t x;
+
+    if (nocode_wanted || last.end != ind || !ind || vtop->r > TREG_R12 || vtop->r2 < VT_CONST
+        || !used_once(vtop->r) || !(x = with_result(last.x, intr(vtop->r), intr(v))))
+        return 0;
+    ind = last.at;
+    flags = last.flags, flags_lost = last.lost;
+    ot(x);
+    gen_place();
+    vtop->r = v;
+    return 1;
 }
 
 /* the same, and 0 when there is none */
@@ -847,6 +899,7 @@ static void load_int(int rd, SValue *sv)
         gsym(sv->c.i);
         flags_free();
         ot(t2_dp_imm(T2_ORR, 0, rd, T2_PC, t ^ 1));
+        gen_place(); /* the jump over it arrives here */
     } else if (v < VT_CONST) {
         mov(rd, intr(v));
     } else
@@ -2092,7 +2145,7 @@ ST_FUNC void gen_inc_var(int r, int post, int c)
    the code in front of it must not get shorter any more. */
 ST_FUNC void gen_place(void)
 {
-    inc_end = shifted.end = sum.end = 0;
+    inc_end = shifted.end = sum.end = last.end = 0;
 }
 
 /* Nobody wants the value on top of the stack. If it is the old one from just

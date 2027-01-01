@@ -1729,6 +1729,7 @@ ST_FUNC int gen_index_more(int c);
 ST_FUNC void gen_index_addr(void);
 ST_FUNC void gen_index_save(SValue *sv, int c);
 ST_FUNC void gen_keep_lr(void);
+ST_FUNC int gen_direct(int v);
 #endif
 
 ST_FUNC void gsym_addr(int t, int a);
