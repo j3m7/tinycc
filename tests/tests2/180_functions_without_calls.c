@@ -109,7 +109,8 @@ int main(void)
         printf("%d %d %d\n", s2.v[4], *address(v), far_frame(7));
         printf("%d %d %d\n", compare(v, v + 1), compare(v + 1, v), compare(v, v + 2));
         printf("%d %d %g %d\n", variable(6), sometimes(20), half(5), all_used(a, b, c, d));
-        printf("%d %d %d %d\n", varargs(5, 1, 2, 3, 4, 5), returns(1), returns(4), returns(8));
+        printf("%d %d %d\n", varargs(5, 1, 2, 3, 4, 5), returns(1), returns(4));
+        printf("%d\n", returns(8));
         printf("%d %d %d %d %d %d\n", a, b, c, d, e, f);
     }
     return 0;

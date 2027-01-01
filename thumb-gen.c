@@ -2004,7 +2004,7 @@ ST_FUNC void gen_index_save(SValue *sv, int c)
 /* generate an integer binary operation */
 void gen_opi(int op)
 {
-    int a, b, o = 0, s = 0, shift = -1, c, n = 0, at;
+    int a, b, o = 0, s = 0, shift = -1, c, d, n = 0, at;
 
     switch (op) {
     case '+':       o = T2_ADD; break;
@@ -2034,9 +2034,10 @@ void gen_opi(int op)
     case '%':
     case TOK_UMOD:
         two_ints(&a, &b);
-        c = take_reg(-1);
+        d = result_reg(); /* first, as it can put a value aside by lr */
+        c = take_reg(a); /* 'a' may be on the stack no more */
         ot(t2_div(op == TOK_UMOD, c, a, b));
-        ot(t2_mla(1, result_reg(), c, b, a));
+        ot(t2_mla(1, d, c, b, a));
         vtop--;
         return;
     case TOK_UMULL:

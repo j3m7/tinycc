@@ -13,10 +13,10 @@
    the difference it reads bits 61 to 63 as the sign: it is below 2^61, as the
    middle is at most 16 + 8 of 2^-57 from the true value, and Y below 2^63.
 
-   The table is the one of an RP2350 A2, read out: for each 7 bits after the first
-   the middle's 1/Y, rounded to 8 bits. Before this is used on a newer chip, its
-   table has to be looked at: sdk/tests/dcp-tables.c in SOS does that. Long
-   doubles must have 64 bits.
+   The table is the one of an RP2350 A2, read out, and an A4 has the same (both
+   2026-12-31): for each 7 bits after the first the middle's 1/Y, rounded to 8
+   bits. Before this is used on a newer chip, its table has to be looked at:
+   sdk/tests/dcp-tables.c in SOS does that. Long doubles must have 64 bits.
 
    gcc -O2 -fopenmp tests/thumb-ddiv-proof.c -lm && ./a.out      (some seconds) */
 #include <math.h>
