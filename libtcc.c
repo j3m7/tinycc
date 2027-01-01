@@ -1014,6 +1014,16 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         TCCState *s1 = s;
         return tcc_error_noabort("-mfdpic makes programs that lie anywhere: not with -static");
     }
+    if (s->private_code) {
+        /* who asks for it relies on it: it isn't dropped without a word */
+        TCCState *s1 = s;
+        if (output_type == TCC_OUTPUT_EXE && s->static_link)
+            return tcc_error_noabort("-private-code marks programs and libraries that lie anywhere: not with -static");
+        if (output_type == TCC_OUTPUT_OBJ && s->option_r)
+            return tcc_error_noabort("-private-code marks programs and libraries: say it when they are linked, not with -r");
+        if (output_type == TCC_OUTPUT_OBJ)
+            tcc_warning("-private-code marks programs and libraries: an object file doesn't keep it, say it again when linking");
+    }
     if (output_type == TCC_OUTPUT_EXE && !s->static_link)
         s->static_link = s->static_pie = 1;
 #endif
@@ -1640,6 +1650,7 @@ enum {
     TCC_OPTION_static_pie,
     TCC_OPTION_stack_size,
     TCC_OPTION_heap_size,
+    TCC_OPTION_private_code,
     TCC_OPTION_std,
     TCC_OPTION_shared,
     TCC_OPTION_soname,
@@ -1728,6 +1739,7 @@ static const TCCOption tcc_options[] = {
 #ifdef TCC_TARGET_THUMB
     { "stack-size=", TCC_OPTION_stack_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "heap-size=", TCC_OPTION_heap_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
+    { "private-code", TCC_OPTION_private_code, 0 },
 #endif
     { "std", TCC_OPTION_std, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "shared", TCC_OPTION_shared, 0 },
@@ -2088,6 +2100,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
                 *(popt->index == TCC_OPTION_stack_size
                     ? &s->stack_size : &s->heap_size) = n;
             }
+            break;
+        case TCC_OPTION_private_code:
+            s->private_code = 1;
             break;
         case TCC_OPTION_std:
             if (strcmp(optarg, "=c11") == 0 || strcmp(optarg, "=gnu11") == 0)

@@ -49,6 +49,8 @@ struct sym_version {
 #define SOS_NOTE ".note.sos"
 #define SOS_NOTE_SIZE 28
 #define SOS_NOTE_HEAP 20
+#define SOS_NOTE_FLAGS 24
+#define SOS_NOTE_PRIVATE 0x40000000u /* as in SOS's native/abi.h */
 #define SOS_NOTE_HASH 32 /* so many more in a library: its file's SHA-256, by whoever packs it */
 
 /* special flag to indicate that the section should not be linked to the other ones */
@@ -4193,6 +4195,13 @@ static int elf_output_pie(TCCState *s1, const char *filename)
             goto the_end;
         }
         write32le(s->data + SOS_NOTE_HEAP, s1->heap_size);
+    }
+    if (s1->private_code) {
+        if (!s) {
+            tcc_error_noabort("no %s for the option -private-code", SOS_NOTE);
+            goto the_end;
+        }
+        write32le(s->data + SOS_NOTE_FLAGS, read32le(s->data + SOS_NOTE_FLAGS) | SOS_NOTE_PRIVATE);
     }
 
     for (i = 1; i < s1->nb_sections; i++) {

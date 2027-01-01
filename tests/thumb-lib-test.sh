@@ -126,6 +126,25 @@ int twice(int v) { return 100; } int main(void) { int r = add(1); printf("%d %d\
 prog own2 own2.c one.so 2> log; [ "$(grep -c "is also in" log)" = 1 ] && grep -q "'twice' is also in one.so, which goes on with its own" log || wrong "not said that a name is in both: $(cat log)"; runs own2 "100 1"
 arm-none-eabi-readelf -rW one.so 2>&1 | grep -qi "bad\|warning" && wrong "readelf doesn't understand the library's relocations"
 
+# the mark for code that isn't copied to flash: each file has its own, and nothing else in it changes
+third() { python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); i = b.index(b"\1\0\0\0SOS\0"); print(b[i + 16:i + 20].hex(), b[i - 4:i].hex(), *{x for x in b[i + 20:i + 52]} if b[i - 4] == 44 else "")' $1; }
+V='__attribute__((visibility("default"))) int pv(int);'; echo "$V"' int pv(int x) { return x * 3; }' > pv.c; echo '#include <stdio.h>
+'"$V"' int main(void) { printf("%d\n", pv(14)); return 0; }' > usepv.c
+for l in "" -private-code; do for p in "" -private-code; do
+    lib pv.so $l pv.c; prog usepv $p usepv.c pv.so; runs usepv 42
+    [ "$(third pv.so | cut -c7-)" = "$([ "$l" ] && echo 40 || echo 00) 2c000000 0" ] || wrong "the mark of a library '$l': $(third pv.so)"
+    [ "$(third usepv | cut -c7-)" = "$([ "$p" ] && echo 40 || echo 00) 0c000000" ] || wrong "the mark of a program '$p' with a library '$l': $(third usepv)"
+    cp pv.so "pv$l.so.kept"; cp usepv "usepv$p.kept"
+done; done
+python3 - <<'P' || wrong "the mark changes more than its bit"
+import sys
+bad = 0
+for n in ("pv%s.so.kept", "usepv%s.kept"):
+    a, b = (open(n % x, "rb").read() for x in ("", "-private-code")); d = [(x, y) for x, y in zip(a, b) if x != y]
+    bad |= len(a) != len(b) or d != [(0, 0x40)]
+sys.exit(bad)
+P
+
 # the names that libraries can have
 for x in .. . .hid -a a/b 'a b' "$(printf 'a\033b')" 12345678901234567890123456789012; do no "-shared needs -soname" $t -shared -Wl,-soname="$x" spare.c note.o $rt -o x.so; done
 

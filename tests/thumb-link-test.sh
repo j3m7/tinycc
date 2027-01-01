@@ -29,7 +29,15 @@ $t -mfdpic -c d.c -o fd.o; no "an object file of the other form" "made with -mfd
 yes "the heap's size" -heap-size=0x5000 a.c
 [ "$(od -An -tx4 -j$((0x$(od -An -tx4 -j$((52+32*3+4)) -N4 p | tr -d ' ')+20)) -N4 p | tr -d ' ')" = 00005000 ] || { echo "WRONG: the heap's size isn't in the note"; bad=1; }
 no "a bad size" "invalid size" -heap-size=5k a.c
-sed -i '/note/,$d' start.S; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c
+# the mark of a program whose code isn't copied to flash: the other bits and words stay, and it is never lost without a word
+third() { od -An -tx4 -j$((0x$(od -An -tx4 -j$((52+32*3+4)) -N4 p | tr -d ' ')+20)) -N8 p | tr -s ' '; }
+yes "a program without the mark" a.c; [ "$(third)" = " 00000000 00000000" ] || { echo "WRONG: marked without the option: $(third)"; bad=1; }
+yes "the mark" -private-code -heap-size=0x5000 a.c; [ "$(third)" = " 00005000 40000000" ] || { echo "WRONG: the mark, and the heap's size: $(third)"; bad=1; }
+sed -i 's/1, 0, 0$/1, 0, 0x80000001/' start.S; yes "the mark beside others" -private-code a.c; [ "$(third)" = " 00000000 c0000001" ] || { echo "WRONG: the mark changes other bits: $(third)"; bad=1; }
+sed -i 's/0x80000001$/0/' start.S
+no "the mark with -static" "not with -static" -private-code -static a.c; no "the mark with -r" "not with -r" -private-code -r a.c
+$t -B"$b" -private-code -c a.c -o pa.o 2> log; grep -q "say it again when linking" log || { echo "WRONG: no word about the mark with -c: $(cat log)"; bad=1; }
+sed -i '/note/,$d' start.S; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c; no "the mark without a note" "note.sos" -private-code a.c
 # what the system would refuse is refused here
 printf '.text\n.global _start\n.type _start, %%function\n_start: b .\n' > start.S
 echo 'char a[0x60000000], b[0x60000000], c[0x40000000];' > big.c; no "3.5 GB in a file" "too large" big.c
