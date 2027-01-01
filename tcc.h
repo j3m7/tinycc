@@ -1262,8 +1262,9 @@ struct filespec {
 #define TOK_PPSTR   0xce /* preprocessor string */
 #define TOK_LINENUM 0xcf /* line number info */
 #define TOK_PACKING 0xd0 /* what #pragma pack has set */
+#define TOK_U16CHAR 0xd1 /* u'x' in tokc */
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_PACKING)
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_U16CHAR)
 
 #define TOK_EOF       (-1)  /* end of file */
 #define TOK_LINEFEED  10    /* line feed */

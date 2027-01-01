@@ -549,8 +549,9 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
         /* XXX: not quite exact, but only useful for testing  */
         sprintf(p, "%llu", (unsigned long long)cv->i);
         break;
+    case TOK_U16CHAR:
     case TOK_LCHAR:
-        cstr_ccat(&cstr_buf, 'L');
+        cstr_ccat(&cstr_buf, v == TOK_LCHAR ? 'L' : 'u');
     case TOK_CCHAR:
         cstr_ccat(&cstr_buf, '\'');
         add_char(&cstr_buf, cv->i);
@@ -978,6 +979,7 @@ static inline int tok_size(const int *p)
     case TOK_CUINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_U16CHAR:
     case TOK_CFLOAT:
     case TOK_LINENUM:
     case TOK_PACKING:
@@ -1105,6 +1107,7 @@ static void tok_str_add2(TokenString *s, int t, CValue *cv)
     case TOK_CUINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_U16CHAR:
     case TOK_CFLOAT:
     case TOK_LINENUM:
     case TOK_PACKING:
@@ -1196,6 +1199,7 @@ ST_FUNC void tok_get(int *t, const int **pp, CValue *cv)
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_U16CHAR:
     case TOK_LINENUM:
     case TOK_PACKING:
         cv->i = *p++;
@@ -1470,7 +1474,16 @@ static int expr_preprocess(TCCState *s1)
                 break;
             if (tok >= TOK_STR && tok <= TOK_CLDOUBLE)
                 tcc_error("invalid constant in preprocessor expression");
-
+            /* all types act as (u)intmax_t (C11 6.10.1p4), those of
+               characters too; numbers have it already */
+            if (tok == TOK_U16CHAR || tok == TOK_CUINT
+#if defined TCC_TARGET_PE || defined TCC_TARGET_ARM /* see TOK_LCHAR in unary() */
+                || tok == TOK_LCHAR
+#endif
+                )
+                tok = TOK_CULLONG, tokc.i = (uint32_t)tokc.i;
+            else if (tok == TOK_CCHAR || tok == TOK_LCHAR)
+                tok = TOK_CLLONG, tokc.i = (int)tokc.i;
         } else if (tok == TOK_DEFINED) {
             parse_flags &= ~PARSE_FLAG_PREPROCESS; /* no macro subst */
             next();
@@ -2220,9 +2233,10 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
 static void parse_string(const char *s, int len)
 {
     uint8_t buf[1000], *p = buf;
-    int is_long, sep;
+    int is_long, sep, prefix = *s;
 
-    if ((is_long = *s == 'L'))
+    /* u and U only before a character */
+    if ((is_long = prefix == 'L' || prefix == 'u' || prefix == 'U'))
         ++s, --len;
     sep = *s++;
     len -= 2;
@@ -2258,6 +2272,13 @@ static void parse_string(const char *s, int len)
         if (!is_long && n == 1 && !tcc_state->char_is_unsigned)
             c = (signed char)c;
         tokc.i = c;
+        /* char16_t and char32_t are uint_least16_t and uint_least32_t (C11 7.28p2) */
+        if (prefix == 'u') {
+            if ((unsigned)c > 0xffff)
+                tcc_warning("character constant too large for its type");
+            tok = TOK_U16CHAR, tokc.i = (uint16_t)c;
+        } else if (prefix == 'U')
+            tok = TOK_CUINT, tokc.i = (uint32_t)c;
     } else {
         tokc.str.size = tokcstr.size;
         tokc.str.data = tokcstr.data;
@@ -2714,14 +2735,14 @@ maybe_newline:
     case 'i': case 'j': case 'k': case 'l':
     case 'm': case 'n': case 'o': case 'p':
     case 'q': case 'r': case 's': case 't':
-    case 'u': case 'v': case 'w': case 'x':
+    case 'v': case 'w': case 'x':
     case 'y': case 'z': 
     case 'A': case 'B': case 'C': case 'D':
     case 'E': case 'F': case 'G': case 'H':
     case 'I': case 'J': case 'K': 
     case 'M': case 'N': case 'O': case 'P':
     case 'Q': case 'R': case 'S': case 'T':
-    case 'U': case 'V': case 'W': case 'X':
+    case 'V': case 'W': case 'X':
     case 'Y': case 'Z': 
     case '_':
     parse_ident_fast:
@@ -2768,10 +2789,21 @@ maybe_newline:
         if (t == '\'' || t == '\"' || t == '\\') {
             PEEKC(c, p);
             if (c == '\'' || c == '\"') {
-                is_long = 1;
+                is_long = 'L';
                 goto str_const;
             }
             *--p = c = 'L';
+        }
+        goto parse_ident_fast;
+    case 'u': case 'U':
+        t = c;
+        if (p[1] == '\'' || p[1] == '\\') {
+            PEEKC(c, p);
+            if (c == '\'') {
+                is_long = t;
+                goto str_const;
+            }
+            *--p = c = t;
         }
         goto parse_ident_fast;
 
@@ -2835,7 +2867,7 @@ maybe_newline:
     str_const:
         cstr_reset(&tokcstr);
         if (is_long)
-            cstr_ccat(&tokcstr, 'L');
+            cstr_ccat(&tokcstr, is_long);
         cstr_ccat(&tokcstr, c);
         p = parse_pp_string(p, c, &tokcstr);
         cstr_ccat(&tokcstr, c);

@@ -5936,6 +5936,9 @@ ST_FUNC void unary(void)
     case TOK_CUINT:
         t = VT_INT | VT_UNSIGNED;
         goto push_tokc;
+    case TOK_U16CHAR:
+        t = VT_SHORT | VT_UNSIGNED;
+        goto push_tokc;
     case TOK_CLLONG:
         t = VT_LLONG;
 	goto push_tokc;
