@@ -5975,7 +5975,9 @@ ST_FUNC void unary(void)
                 expect("constant");
             if (0 == local_scope)
                 tcc_error("statement expression outside of function");
-            /* save all registers */
+            /* save all registers, and a comparison that waits in the flags: in
+               here a jump out may come, and it would be saved on one way only */
+            vcheck_cmp();
             save_regs(0);
             /* statement expression : we do not accept break/continue
                inside as GCC does.  We do retain the nocode_wanted state,
