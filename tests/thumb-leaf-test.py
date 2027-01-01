@@ -4,10 +4,12 @@ that call nothing, or only something the compiler adds (divisions, doubles, copi
 parameters of every kind, a few variables, globals, arrays near and far in the frame, structures, alloca(), variable arguments,
 __builtin_return_address(). Their caller has values of its own in all registers. By the kit's compiler with and without
 -fno-register-locals, in the emulator, beside gcc -m32 and, where that differs, clang: where those two differ C leaves it open.
-STRICT=1: thumb-strict.py looks at each call's rules too. The kit is as for thumb-self-test.sh, of either form; this Python needs the package
+DIV=1: with many divisions and remainders. STRICT=1: thumb-strict.py looks at each call's rules too. The kit is as for thumb-self-test.sh, of either form; this Python needs the package
 unicorn. thumb-leaf-test.py <seed>: the program."""
 import os, random, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
+
+DIV = os.environ.get("DIV") == "1"
 
 def program(seed):
     R = random.Random(seed); T = ["int", "int", "int", "unsigned", "char", "signed char", "short", "unsigned short", "long long", "float", "double", "_Bool"]
@@ -32,6 +34,9 @@ def program(seed):
             return atom()
         def atom(): return R.choice((loc or ["5"]) + [str(R.randrange(99)), "z"] + [n for n in used if ps[int(n[1:])] in ("int", "unsigned", "char", "short")])
         def ex(d=0):
+            if DIV and d < 5 and R.random() < .45: # the operands can be such ones again, so that many registers are in use
+                x, y, o = ex(d + 1), ex(d + 1), R.choice("/%%%")
+                return R.choice([f"({x} {o} (({y} & 63) + 1))", f"({x} {o} (-(({y} & 15) + 2)))", f"((unsigned)({x}) {o} ((unsigned)({y}) >> 1 | 1))", f"({atom()} - ({x} {o} (({atom()} & 31) | 1)))"])
             r = R.random()
             if r < .4 or d > 2: return term()
             if r < .8: return f"({ex(d + 1)} {R.choice('+-*^&|')} {ex(d + 1)})"

@@ -8,7 +8,7 @@ int words[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
 
 int old_value(int a, int b, int c)
 {
-    a = b + (a = c * b);
+    a = b + (c = c * a);
     b = a + (c = b - a);
     c = (a = a + 1) * (b = b + 2) + c;
     a = (c = c - b, b = c ^ a, c + b);
@@ -68,7 +68,8 @@ int main(void)
     printf("%d %d\n", twice(3, 5, words), twice(-7, 2, words));
     for (i = 0; i < 9; i++)
         printf("%d%c", truths(i % 3 * 2, i / 3), i % 3 == 2 ? '\n' : ' ');
-    printf("%d %d\n", loads(0, 9), loads(2, 31));
+    printf("%d\n", loads(0, 9));
+    printf("%d\n", loads(2, 31)); /* goes on with what the first one left */
     printf("%d %d\n", carries(1234567, 7654321, 1), carries(99, 0xfffffff1, 12));
     return 0;
 }
