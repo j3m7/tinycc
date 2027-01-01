@@ -14,22 +14,6 @@
 #define FUNC(name) .align 2; .global name; .type name, %function; name:
 #define END(name) .size name, .-name
 
-/* These return the quotient in r0 and r1, the remainder in r2 and r3. */
-#define DIVMOD(name, func)         \
-FUNC(name)                        ;\
-    push {r4, lr}                 ;\
-    sub sp, sp, #16               ;\
-    add r4, sp, #8                ;\
-    str r4, [sp]                  ;\
-    bl func                       ;\
-    ldrd r2, r3, [sp, #8]         ;\
-    add sp, sp, #16               ;\
-    pop {r4, pc}                  ;\
-END(name)
-
-DIVMOD(__aeabi_uldivmod, __udivmoddi4)
-DIVMOD(__aeabi_ldivmod, __divmoddi4)
-
 /* the quotient in r0, the remainder in r1 */
 FUNC(__aeabi_idivmod)
     sdiv r2, r0, r1
