@@ -183,6 +183,7 @@ static int func_nb_saved;      /* registers with arguments, saved above fp */
 static int func_keeps_base;    /* r9 is saved in the frame, and loaded again */
 static int func_base_at;       /* where: below the saved registers of variables */
 static int func_uses_fp;       /* something in the frame is read or written */
+static int func_uses_lr;       /* there is a call in it, or lr has held something */
 static int inc_end;            /* behind the last 'i++' of a variable in a register, */
 static int inc_mov;            /* and where it copied the old value */
 /* The last shift by 1 to 3 and the last sum for an address, as long as nothing
@@ -593,13 +594,52 @@ static void sym_addr(int rd, Sym *sym, int c)
     add_const(rd, rd, far);
 }
 
-/* a load or store of rt at rn + off; takes lr when 'off' is too far */
+/* lr, for something in between: a function that never takes it needn't save it */
+static int take_lr(void)
+{
+    if (!nocode_wanted)
+        func_uses_lr = 1;
+    return T2_LR;
+}
+
+/* A register for something in between that holds nothing now: one that no value
+   on the stack is in and that isn't rt, or else lr. Only where all that is in
+   registers is on the stack or is rt. */
+static int take_reg(int rt)
+{
+    SValue *p;
+    int t;
+
+    for (t = TREG_R0; t <= TREG_R12; t++) {
+        for (p = vstack; p <= vtop && (p->r & VT_VALMASK) != t && p->r2 != t; p++)
+            ;
+        if (p > vtop && intr(t) != rt)
+            return intr(t);
+    }
+    return take_lr();
+}
+
+ST_FUNC void gen_keep_lr(void)
+{
+    take_lr();
+}
+
+static int is_load(int op)
+{
+    return op == T2_LDR || op == T2_LDRB || op == T2_LDRSB || op == T2_LDRH || op == T2_LDRSH;
+}
+
+/* A load or store of rt at rn + off. When 'off' is too far it goes by way of rt
+   itself, or for a store and for sp by lr. */
 static void mem(int op, int rt, int rn, int off)
 {
+    int t;
+
     if (ot_if(t2_mem_imm(op, rt, rn, off)))
         return;
-    add_const(T2_LR, rn, off);
-    ot(t2_mem_imm(op, rt, T2_LR, 0));
+    t = is_load(op) && rt != T2_SP ? rt : take_lr();
+    add_const(t, rn, off);
+    ot(t2_mem_imm(op, rt, t, 0));
 }
 
 static void vmem(int load, int dbl, int d, int rn, int off)
@@ -607,7 +647,7 @@ static void vmem(int load, int dbl, int d, int rn, int off)
     int r = dbl ? d : d * 2;
     if (ot_if(t2_vmem(load, dbl, r, rn, off)))
         return;
-    add_const(T2_LR, rn, off);
+    add_const(take_lr(), rn, off);
     ot(t2_vmem(load, dbl, r, T2_LR, 0));
 }
 
@@ -616,7 +656,7 @@ static void vmem(int load, int dbl, int d, int rn, int off)
    anywhere. */
 static void vmem_unaligned(int load, int dbl, int d, int rn, int off)
 {
-    int i, t = rn == T2_LR ? IP : T2_LR;
+    int i, t = rn == T2_LR ? IP : take_lr();
 
     if (t2_mem_imm(T2_LDR, 0, rn, off) == T2_NO || t2_mem_imm(T2_LDR, 0, rn, off + 4) == T2_NO) {
         if (rn != T2_LR) {
@@ -693,9 +733,9 @@ static int in_fp(int c)
     return c + FP_TO;
 }
 
-/* Where an lvalue is: the base register, and an offset to it in *off. It may
-   take lr. */
-static int lval_base(SValue *sv, int *off)
+/* Where an lvalue is: the base register, and an offset to it in *off. An address
+   that isn't in a register yet goes to t, or to lr if that is -1. */
+static int lval_base(SValue *sv, int *off, int t)
 {
     int v = sv->r & VT_VALMASK, c = sv->c.i;
 
@@ -705,15 +745,17 @@ static int lval_base(SValue *sv, int *off)
         return FP;
     }
     if (v == VT_LLOCAL) {
-        mem(T2_LDR, T2_LR, FP, in_fp(c));
-        return T2_LR;
+        t = t < 0 ? take_lr() : t;
+        mem(T2_LDR, t, FP, in_fp(c));
+        return t;
     }
     if (v == VT_CONST) {
+        t = t < 0 ? take_lr() : t;
         if (sv->r & VT_SYM)
-            sym_addr(T2_LR, sv->sym, c);
+            sym_addr(t, sv->sym, c);
         else
-            load_const(T2_LR, c);
-        return T2_LR;
+            load_const(t, c);
+        return t;
     }
     if (v > VT_CONST)
         tcc_error("compiler error! no address in %#x", sv->r);
@@ -734,18 +776,19 @@ static int mem_index(int op, int rt, SValue *sv)
     return 1;
 }
 
-/* A load or store of a small variable needs no address: movw, and the sum in
-   the instruction itself. 0 when it isn't one. */
+/* A load or store of a small variable needs no address: movw, to rt or for a
+   store to another one, and the sum in the instruction itself. 0 when it isn't one. */
 static int mem_small(int op, int rt, SValue *sv)
 {
-    int c = sv->c.i;
+    int c = sv->c.i, t;
 
     if (!tcc_state->fdpic || (sv->r & (VT_VALMASK | VT_SYM)) != (VT_CONST | VT_SYM)
         || (sv->sym->type.t & VT_TLS) || sym_place(sv->sym, c) != IS_SMALL)
         return 0;
     greloc(cur_text_section, sv->sym, ind, R_ARM_THM_MOVW_BREL);
-    ot(t2_movw(0, T2_LR, c));
-    ot(t2_mem_idx(op, rt, BASE, T2_LR, 0));
+    t = is_load(op) ? rt : take_reg(rt);
+    ot(t2_movw(0, t, c));
+    ot(t2_mem_idx(op, rt, BASE, t, 0));
     return 1;
 }
 
@@ -780,7 +823,7 @@ static void load_int(int rd, SValue *sv)
     } else if (sv->r & VT_LVAL) {
         if (mem_small(mem_op(sv->type.t, 1), rd, sv) || mem_index(mem_op(sv->type.t, 1), rd, sv))
             return;
-        base = lval_base(sv, &off);
+        base = lval_base(sv, &off, rd);
         mem(mem_op(sv->type.t, 1), rd, base, off);
     } else if (v == VT_CONST) {
         if (sv->r & VT_SYM)
@@ -815,7 +858,7 @@ static void load_int(int rd, SValue *sv)
    forgotten as soon as the pointer is put aside. */
 static void vmem_sv(int load, int r, SValue *sv)
 {
-    int off, base = lval_base(sv, &off), v = sv->r & VT_VALMASK;
+    int off, base = lval_base(sv, &off, -1), v = sv->r & VT_VALMASK;
     int aligned = v == VT_LOCAL ? !(off & 3) : v == VT_CONST && !(sv->r & VT_UNALIGNED);
 
     (aligned ? vmem : vmem_unaligned)(load, is_dbl(sv->type.t), vfpr(r), base, off);
@@ -831,7 +874,7 @@ static void store_int(int rt, SValue *sv)
     }
     if (mem_small(mem_op(sv->type.t, 0), rt, sv) || mem_index(mem_op(sv->type.t, 0), rt, sv))
         return;
-    base = lval_base(sv, &off);
+    base = lval_base(sv, &off, (sv->r & VT_VALMASK) == VT_LOCAL ? -1 : take_reg(rt));
     mem(mem_op(sv->type.t, 0), rt, base, off);
 }
 
@@ -880,7 +923,6 @@ static int in_frame(int size)
 ST_FUNC void gen_struct_copy(int size)
 {
     int from, to, t, n, i, from_off = 0, to_off = 0, from_frame, to_frame;
-    SValue *p;
 
     from_frame = in_frame(size);
     vswap();
@@ -903,14 +945,7 @@ ST_FUNC void gen_struct_copy(int size)
         to = FP, to_off = in_fp(vtop[-1].c.i);
     else
         to = intr(vtop[-1].r);
-    /* a free register, or lr: none has to be put aside for this */
-    for (t = TREG_R0; t <= TREG_R12; t++) {
-        for (p = vstack; p <= vtop && (p->r & VT_VALMASK) != t && p->r2 != t; p++)
-            ;
-        if (p > vtop)
-            break;
-    }
-    t = t > TREG_R12 ? T2_LR : intr(t);
+    t = take_reg(-1); /* none has to be put aside for this */
     for (i = 0; i < size; i += n) {
         n = size - i >= 4 ? 4 : size - i >= 2 ? 2 : 1;
         ot(t2_mem_imm(n == 4 ? T2_LDR : n == 2 ? T2_LDRH : T2_LDRB, t, from, from_off + i));
@@ -947,6 +982,7 @@ static void load_base(void)
    library. */
 static void call_sym(Sym *sym, int outside)
 {
+    take_lr();
     greloc(cur_text_section, sym, ind, R_ARM_THM_PC22);
     ot(t2_b(1, -4)); /* bl */
     if (tcc_state->fdpic && outside && sym->a.is_outside)
@@ -961,6 +997,7 @@ static void call_sym(Sym *sym, int outside)
    pointer holds is decided here and, for its making, in sym_addr(). */
 static void call_ptr(int r, int keep)
 {
+    take_lr();
     if (tcc_state->fdpic) {
         /* a descriptor: it may lead to another module, with an r9 of its own */
         ot(t2_mem_imm(T2_LDR, BASE, r, 4));
@@ -1306,7 +1343,7 @@ void gfunc_prolog(Sym *func_sym)
     if (n)
         ot(t2_memm(0, 1, 1, T2_SP, (1 << n) - 1)); /* push {r0...} */
     func_nb_saved = n;
-    func_uses_fp = func_has_asm;
+    func_uses_fp = func_uses_lr = func_has_asm;
     func_sub_sp_offset = ind;
     if (func_new_frame) {
         /* room for the push, for fp and for the stack adjustment in epilog */
@@ -1355,14 +1392,40 @@ void gfunc_prolog(Sym *func_sym)
     loc = tcc_state->fdpic ? func_base_at : -4 * func_vars;
 }
 
+/* push these, as one instruction */
+static uint32_t push_regs(unsigned list)
+{
+    int i;
+
+    for (i = 0; i <= T2_LR; i++)
+        if (list == 1u << i)
+            return t2_mem_wb(T2_STR, 1, i, T2_SP, -4);
+    return !list ? 0 : t2_memm(0, 1, 1, T2_SP, list);
+}
+
+/* pop these, and 'more' bytes behind them */
+static void pop_regs(unsigned list, int more)
+{
+    int i;
+
+    for (i = 0; i <= T2_LR; i++)
+        if (list == 1u << i)
+            ot(t2_mem_wb(T2_LDR, 0, i, T2_SP, 4 + more)), more = 0;
+    if (list & (list - 1))
+        ot(t2_memm(1, 0, 1, T2_SP, list));
+    if (more)
+        gadd_sp(more);
+}
+
 /* The end of a function with the new frame: only as much of one as is used.
-   From high to low: r0 to r3 if they were saved; lr; fp; the registers of
-   variables; r9; local variables. Places count from lr's, and there is room
-   for all registers that were planned: so they were known from the start. */
+   From high to low: r0 to r3 if they were saved; lr, if there is a call or lr
+   was needed; fp; the registers of variables; r9; local variables. Places count
+   from where lr's would be, and there is room for all registers that were
+   planned: so they were known from the start. */
 static void leave_frame(void)
 {
-    unsigned list = 1u << T2_LR;
-    int i, n = 1, size, at = func_sub_sp_offset, to_fp;
+    unsigned list = func_uses_lr ? 1u << T2_LR : 0;
+    int i, n = func_uses_lr, size, at = func_sub_sp_offset, to_fp;
     uint32_t x;
 
     if (func_moves_sp)
@@ -1378,8 +1441,9 @@ static void leave_frame(void)
         size = 8 - loc - 4 * n;
         size = (((size < 0 ? 0 : size) + 4 * n + 7) & -8) - 4 * n;
     }
-    if ((4 * n + size) & 7)
-        list |= 1 << 3, n++; /* sp stays a multiple of 8 */
+    /* sp is a multiple of 8 for a call, and for what alloca() gives */
+    if ((4 * n + size) & 7 && (func_uses_lr || func_moves_sp))
+        list |= 1 << 3, n++;
     to_fp = 4 * n - 8 - FP_TO;
 
     flags_free();
@@ -1388,21 +1452,19 @@ static void leave_frame(void)
         mov(T2_SP, FP);
     } else if (size)
         gadd_sp(size);
-    if (func_nb_saved) {
-        unsigned rest = list & ~(1u << T2_LR);
-        if (rest & (rest - 1))
-            ot(t2_memm(1, 0, 1, T2_SP, rest));
-        else
-            for (i = 0; i < 12; i++)
-                if (rest == 1u << i)
-                    ot(t2_mem_wb(T2_LDR, 0, i, T2_SP, 4));
+    if (!func_uses_lr) {
+        pop_regs(list, func_nb_saved * 4);
+        ot(t2_bx(0, T2_LR));
+    } else if (func_nb_saved) {
+        pop_regs(list & ~(1u << T2_LR), 0);
         ot(t2_mem_wb(T2_LDR, 0, T2_PC, T2_SP, 4 + func_nb_saved * 4));
     } else
         ot(t2_memm(1, 0, 1, T2_SP, (list & ~(1u << T2_LR)) | 1u << T2_PC));
 
-    x = t2_memm(0, 1, 1, T2_SP, list);
-    put_t2(at, x);
-    add_jump(at, at, IS_FRAME, 4)->frame = t2_narrow(x, 0, 0);
+    x = push_regs(list);
+    if (x)
+        put_t2(at, x), x = t2_narrow(x, 0, 0);
+    add_jump(at, at, IS_FRAME, 4)->frame = x;
     at += 4;
     x = !func_uses_fp ? 0 : t2_dp_imm(T2_SUB, 0, FP, T2_SP, -to_fp);
     if (x)
@@ -1875,13 +1937,13 @@ ST_FUNC void gen_index_save(SValue *sv, int c)
     int off = in_fp(c);
 
     if (t2_mem_imm(T2_STR, T2_LR, FP, off) != T2_NO) {
-        index_addr(T2_LR, sv);
+        index_addr(take_lr(), sv);
         ot(t2_mem_imm(T2_STR, T2_LR, FP, off));
         return;
     }
     ot(t2_mem_wb(T2_STR, 1, 0, T2_SP, -4));
     index_addr(0, sv);
-    add_const(T2_LR, FP, off);
+    add_const(take_lr(), FP, off);
     ot(t2_mem_imm(T2_STR, 0, T2_LR, 0));
     ot(t2_mem_wb(T2_LDR, 0, 0, T2_SP, 4));
 }
@@ -1919,8 +1981,9 @@ void gen_opi(int op)
     case '%':
     case TOK_UMOD:
         two_ints(&a, &b);
-        ot(t2_div(op == TOK_UMOD, T2_LR, a, b));
-        ot(t2_mla(1, result_reg(), T2_LR, b, a));
+        c = take_reg(-1);
+        ot(t2_div(op == TOK_UMOD, c, a, b));
+        ot(t2_mla(1, result_reg(), c, b, a));
         vtop--;
         return;
     case TOK_UMULL:

@@ -6221,6 +6221,9 @@ ST_FUNC void unary(void)
             if (level < 0)
                 tcc_error("%s only takes positive integers", get_tok_str(tok1, 0));
             skip(')');
+#ifdef NB_VAR_REGS
+            gen_keep_lr();                  /* it is read from the frame */
+#endif
             type.t = VT_VOID;
             mk_pointer(&type);
             vset(&type, VT_LOCAL, 0);       /* local frame */
