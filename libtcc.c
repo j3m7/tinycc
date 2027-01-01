@@ -999,8 +999,8 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         TCCState *s1 = s;
         if (!s->fdpic || s->static_link)
             return tcc_error_noabort("-shared needs -mfdpic, and no -static");
-        if (!s->soname || !*s->soname || strchr(s->soname, '/'))
-            return tcc_error_noabort("-shared needs -soname=<name>: by it programs find the library");
+        if (!s->soname || !lib_name_ok(s->soname))
+            return tcc_error_noabort("-shared needs -soname=<name>, by which programs find the library: letters, digits, '.', '_', '+' and '-'");
         s->shared_lib = 1;
         output_type = TCC_OUTPUT_EXE;
     }
@@ -1549,6 +1549,9 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
         } else if (link_option(&o, "undefined=|u=")) {
             /* as if somebody used it: it is taken from an archive, or missing */
             dynarray_add(&s->undefs, &s->nb_undefs, tcc_strdup(o.arg));
+        } else if (link_option(&o, "calls-reload-r9")) {
+            /* the objects that don't say so do it too: GCC's */
+            s->calls_reload = 1;
 #endif
 #ifdef TCC_TARGET_PE
         } else if (link_option(&o, "large-address-aware")) {

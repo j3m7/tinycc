@@ -3571,7 +3571,7 @@ ST_FUNC int fdpic_load_lib(TCCState *s1, int fd)
                 goto invalid;
             soname = str + dyn[i].d_un.d_val;
         }
-    if (!soname || !*soname || strchr(soname, '/')) {
+    if (!soname || !lib_name_ok(soname)) {
         tcc_error_noabort("the library doesn't say by which name it is found (-soname)");
         goto the_end;
     }
@@ -3603,6 +3603,17 @@ ST_FUNC int fdpic_load_lib(TCCState *s1, int fd)
     tcc_free(dyn);
     tcc_free(str);
     return ret;
+}
+
+/* A library's name, which is looked for in one directory: as SOS takes them. */
+ST_FUNC int lib_name_ok(const char *name)
+{
+    int i;
+    for (i = 0; name[i]; i++)
+        if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z')
+              || (name[i] >= '0' && name[i] <= '9') || (strchr("._+-", name[i]) && (i || name[i] != '.'))))
+            return 0;
+    return i > 0 && i < 32;
 }
 
 /* Does this library offer a global name of its own? All of them, or those in
@@ -3650,8 +3661,15 @@ static void fdpic_bind(TCCState *s1, int own)
             s1->loaded_dlls[other->st_value - 1]->level = 0; /* it is needed */
             /* the kind is the library's, the program's own file may not know it */
             sym->st_info = ELFW(ST_INFO)(ELFW(ST_BIND)(sym->st_info), ELFW(ST_TYPE)(other->st_info));
-        } else if (!s1->shared_lib || i >= own || get_sym_attr(s1, i, 1)->linker_sym || sym->st_shndx >= SHN_LORESERVE
-                   || ELFW(ST_VISIBILITY)(sym->st_other) != STV_DEFAULT || !fdpic_offers(s1, name))
+        } else if (i < own && strncmp(name, "__", 2) /* the compiler's own functions are in many */
+                   && (lib = find_elf_sym(s1->dynsymtab_section, name))
+                   && ELFW(ST_VISIBILITY)(sym->st_other) == STV_DEFAULT && !get_sym_attr(s1, i, 1)->linker_sym) {
+            /* (a module's own one comes first for itself, and no other module sees it) */
+            other = (ElfW(Sym) *)s1->dynsymtab_section->data + lib;
+            tcc_warning("'%s' is also in %s, which goes on with its own", name, s1->loaded_dlls[other->st_value - 1]->name);
+        }
+        if (sym->st_shndx != SHN_UNDEF && (!s1->shared_lib || i >= own || get_sym_attr(s1, i, 1)->linker_sym || sym->st_shndx >= SHN_LORESERVE
+                   || ELFW(ST_VISIBILITY)(sym->st_other) != STV_DEFAULT || !fdpic_offers(s1, name)))
             continue;
         if (!s1->dynsym) {
             s1->dynsym = new_symtab(s1, ".dynsym", SHT_DYNSYM, SHF_ALLOC, ".dynstr", ".hash", SHF_ALLOC);
@@ -4118,6 +4136,7 @@ static int elf_output_pie(TCCState *s1, const char *filename)
     }
     dynrel = new_section(s1, ".rel.dyn", SHT_RELX, SHF_ALLOC);
     dynrel->sh_entsize = sizeof(ElfW_Rel);
+    dynrel->link = s1->dynsym;
     section_ptr_add(dynrel, count * sizeof(ElfW_Rel));
     dynamic = new_section(s1, ".dynamic", SHT_DYNAMIC, SHF_ALLOC);
     dynamic->sh_entsize = sizeof(ElfW(Dyn));
@@ -4435,7 +4454,8 @@ static int elf_output_obj(TCCState *s1, const char *filename)
                 sym->st_other &= ~ST_INSIDE;
                 if (sym->st_shndx == SHN_UNDEF)
                     sym->st_other |= STV_HIDDEN;
-            }
+            } else if (sym->st_shndx == SHN_UNDEF)
+                sym->st_other |= ST_RELOADS;
     }
 #endif
     /* Allocate strings for section names */
@@ -4941,6 +4961,13 @@ invalid:
             /* offset value */
             sym->st_value += sm->offset;
         }
+#ifdef TCC_TARGET_THUMB
+        if (sym->st_shndx == SHN_UNDEF) {
+            if (!(sym->st_other & ST_RELOADS) && !s1->calls_reload)
+                sym->st_other |= s1->fdpic ? ST_INSIDE : 0;
+            sym->st_other &= ~ST_RELOADS;
+        }
+#endif
         /* add symbol */
         name = strtab + sym->st_name;
         sym_index = set_elf_sym(symtab_section, sym->st_value, sym->st_size,

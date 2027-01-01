@@ -88,6 +88,47 @@ if [ -n "${FDPIC_LD:-}" ]; then
     $l -pie use-g.o st.o one.so $lg -o gnu/use 2> log || wrong "GNU's linker with our library: $(cat log)"
 fi
 
+# Objects say on each name that its calls load r9 again. One without that, an older compiler's or somebody else's, can't call a library:
+# beside a new one that calls the same function, out of an archive and after -r too. What it calls in its own module is as before.
+cat > unsign.py <<'P'
+import struct, sys      # unsign.py <object> <out>: takes the signs away, as an older compiler made it
+f = bytearray(open(sys.argv[1], "rb").read()); off, n = struct.unpack_from("<I", f, 32)[0], struct.unpack_from("<H", f, 48)[0]; signs = 0
+for i in range(n):
+    kind, o, size = (struct.unpack_from("<I", f, off + 40 * i + x)[0] for x in (4, 16, 20))
+    for s in range(o, o + size, 16) if kind == 2 else ():
+        signs += f[s + 13] >> 4 & 1; f[s + 13] &= ~0x10
+open(sys.argv[2], "wb").write(f); sys.exit(not signs)
+P
+lib one.so $s/thumb-lib-one.c; echo '#include "thumb-lib-one.h"
+int by_new(int v) { int r = add(v); return r + 1; }' > new.c; echo '#include <stdio.h>
+#include "thumb-lib-one.h"
+int by_new(int); int main(void) { int r = add(1); printf("%d\n", r + by_new(1)); return 0; }' > caller.c
+$t -c new.c -o new.o; $t -c caller.c -o caller.o; ${PYTHON:-python3} unsign.py caller.o old.o || wrong "the compiler doesn't say that it loads r9 again"
+prog signs caller.o new.o one.so; runs signs "$(prog linked caller.o new.o $s/thumb-lib-one.c && runs linked x | sed 's/.*: //')"
+m="'add' is in one.so, and isn't used so here"; no "$m" prog x old.o new.o one.so; no "$m" prog x new.o old.o one.so
+"$k/tcc" -ar rcs old.a old.o; no "$m" prog x -Wl,-u,main new.o old.a one.so
+$t -r old.o new.o -o both.o; no "$m" prog x both.o one.so; $t -r caller.o new.o -o both.o; prog x both.o one.so || wrong "two new objects as one"
+prog x old.o new.o $s/thumb-lib-one.c || wrong "an old object without a library"
+prog x -Wl,--calls-reload-r9 old.o new.o one.so || wrong "--calls-reload-r9 doesn't let it in"
+# the compiler's own functions that call memcpy and the like: these can be in the library, or linked in
+echo '#pragma GCC visibility push(default)
+void *memcpy(void *d, const void *s, __SIZE_TYPE__ n) { char *p = d; const char *q = s; while (n--) *p++ = *q++; return d; }
+void *memset(void *d, int c, __SIZE_TYPE__ n) { char *p = d; while (n--) *p++ = c; return d; }
+void *memmove(void *d, const void *s, __SIZE_TYPE__ n) { return memcpy(d, s, n); }' > mem.c
+echo 'void *__aeabi_memmove(void *, const void *, __SIZE_TYPE__); int to, from = 3; void _start(void) { __aeabi_memmove(&to, &from, 4); }' > usemem.c
+$t -shared -Wl,-soname=mem.so mem.c note.o -o mem.so; $t "$k/lib/note.o" usemem.c mem.so $rt -o usemem 2> log && [ ! -s log ] || wrong "memmove from a library: $(cat log)"
+arm-none-eabi-readelf -W --dyn-syms usemem | grep -q "UND memmove" || wrong "memmove isn't the library's"
+
+# a name that two modules have: said, and each has its own
+echo '#include <stdio.h>
+#include "thumb-lib-one.h"
+int twice(int v) { return 100; } int main(void) { int r = add(1); printf("%d %d\n", twice(1), r > 0); return 0; }' > own2.c
+prog own2 own2.c one.so 2> log; [ "$(grep -c "is also in" log)" = 1 ] && grep -q "'twice' is also in one.so, which goes on with its own" log || wrong "not said that a name is in both: $(cat log)"; runs own2 "100 1"
+arm-none-eabi-readelf -rW one.so 2>&1 | grep -qi "bad\|warning" && wrong "readelf doesn't understand the library's relocations"
+
+# the names that libraries can have
+for x in .. . .hid a/b 'a b' "$(printf 'a\033b')" 12345678901234567890123456789012; do no "-shared needs -soname" $t -shared -Wl,-soname="$x" spare.c note.o $rt -o x.so; done
+
 # the list of names to offer
 printf '{ global: count; table; greeting; add; twice; apply; pick; many; half; wide; name; local: *; };\n' > names
 lib one.so $s/thumb-lib-one.c -Wl,--version-script=names; prog use $s/thumb-lib-use.c one.so; runs use "0 bad"

@@ -8,9 +8,12 @@
    notice and this notice are preserved.  This file is offered as-is,
    without any warranty. */
 
+/* they can be a shared library's */
+#pragma GCC visibility push(default)
 void *memcpy(void *, const void *, __SIZE_TYPE__);
 void *memmove(void *, const void *, __SIZE_TYPE__);
 void *memset(void *, int, __SIZE_TYPE__);
+#pragma GCC visibility pop
 
 #define COPY(name, func) \
     void name(void *d, const void *s, __SIZE_TYPE__ n) { func(d, s, n); }

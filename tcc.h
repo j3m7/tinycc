@@ -621,7 +621,8 @@ typedef struct Section {
 typedef struct DLLReference {
     int level;
     void *handle;
-    unsigned char found, index;
+    unsigned char found;
+    int index;
     unsigned str; /* its name in .dynstr */
     char name[1];
 } DLLReference;
@@ -937,6 +938,7 @@ struct TCCState {
     char **pragma_libs;
     int nb_pragma_libs;
     char **undefs; /* -Wl,-u,<name> */
+    unsigned char calls_reload; /* -Wl,--calls-reload-r9 */
     int nb_undefs;
 
     /* inline functions are stored as token lists and compiled last
@@ -1854,6 +1856,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int opcode);
 ST_FUNC int asm_parse_regvar(int t);
 #ifdef TCC_TARGET_THUMB
 ST_FUNC void sym_inside(Sym *sym);
+ST_FUNC int lib_name_ok(const char *name);
 #endif
 ST_FUNC void asm_compute_constraints(ASMOperand *operands, int nb_operands, int nb_outputs, const uint8_t *clobber_regs, int *pout_reg);
 ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier);
@@ -1882,6 +1885,10 @@ PUB_FUNC int tcc_get_dllexports(const char *filename, char **pp);
 /* -mfdpic: somebody calls it, or jumps there, without loading r9 again. In an
    object file that is an undefined name with STV_HIDDEN. */
 #define ST_INSIDE 0x08
+/* -mfdpic, in object files only, on an undefined name: this compiler made the
+   file, and loads r9 again behind each call of it. A file without this is an
+   older compiler's or somebody else's. */
+#define ST_RELOADS 0x10
 
 /* ------------ tccmacho.c ----------------- */
 #ifdef TCC_TARGET_MACHO
