@@ -1099,6 +1099,7 @@ static int copy_params(struct plan *plan, int todo)
             if (pplan->end < pplan->start)
                 continue; /* an empty structure */
             pplan->sval->r = pplan->start;
+            pplan->sval->type.t = VT_INT; /* this word of it */
             /* An SValue can only pin 2 registers at best (r and r2) but a
                structure can occupy more. Thus, we need to push on the value
                stack some fake parameter for each further register. */
@@ -1128,6 +1129,15 @@ void gfunc_call(int nb_args)
     /* All of it at once: a memmove below is a call too, and SP is a multiple
        of 8 at each (AAPCS32 6.2.1.2). */
     args_size = (assign_regs(nb_args, &plan, &todo) * 4 + 7) & -8;
+    /* Structures are loaded into their registers without a look at what is
+       there: the function's address, or where that is read from, leaves them. */
+    t = vtop[-nb_args].r & VT_VALMASK;
+    if (t <= TREG_R3 && todo >> t & 1) {
+        vpushv(&vtop[-nb_args]);
+        t = gv(RC_R12);
+        vpop();
+        vtop[-nb_args].r = t;
+    }
     gadd_sp(-args_size);
     nb_args += copy_params(&plan, todo);
     tcc_free(plan.pplans);
