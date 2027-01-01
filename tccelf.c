@@ -2208,6 +2208,10 @@ ST_FUNC void tcc_add_runtime(TCCState *s1)
 #if defined TCC_TARGET_ARM && TARGETOS_FreeBSD
         tcc_add_library(s1, "gcc_s"); // unwind code
 #endif
+#ifdef TCC_TARGET_THUMB
+        if (s1->plain_atomics) /* before the library that has the others */
+            tcc_add_support(s1, "thumb-plain-atomics.a");
+#endif
         if (TCC_LIBTCC1[0])
             tcc_add_support(s1, TCC_LIBTCC1);
 #ifndef TCC_TARGET_MACHO

@@ -9,7 +9,24 @@
    without any warranty.
 
    Every order is treated as the strongest one. stdatomic.c makes the other
-   operations of compare_exchange. */
+   operations of compare_exchange.
+
+   This file is assembled twice.
+
+   As it is, for thumb-libtcc1.a: with ldrex and strex. The operations are atomic
+   towards interrupts, and towards other cores where the memory has a monitor for
+   them. In memory without one strex never stores and the operation never ends:
+   on the RP2350 that is all but the chip's own SRAM (its datasheet, 2.1.6).
+
+   With PLAIN_ATOMICS, for thumb-plain-atomics.a, which only -mplain-atomics
+   links: with plain loads and stores. They work in any memory and are NOT
+   ATOMIC. They are right only where nothing else can write to the variable
+   between two instructions of the program: no second thread or core, no
+   interrupt or signal handler, no other program with the same memory. Programs
+   for SOS are such, and have their data in PSRAM.
+
+   __atomic_is_lock_free() says true for 1, 2 and 4 bytes with both, as neither
+   takes a lock. With the plain ones that isn't leave to share the variable. */
 
     .syntax unified
     .arch armv8-m.main
@@ -17,6 +34,13 @@
 
 #define FUNC(name) .align 2; .global name; .type name, %function; name:
 #define END(name) .size name, .-name
+
+/* stores r2 if nobody else has stored meanwhile; r3: 0 if it did */
+#ifdef PLAIN_ATOMICS
+#define TRY(store, storex) store r2, [r0] ; mov r3, #0
+#else
+#define TRY(store, storex) storex r3, r2, [r0]
+#endif
 
 #define ATOMIC(size, load, store, loadex, storex) \
 FUNC(__atomic_load_##size)            ;\
@@ -38,7 +62,7 @@ FUNC(__atomic_compare_exchange_##size);\
 1:  loadex r12, [r0]                  ;\
     cmp r12, r4                       ;\
     bne 2f                            ;\
-    storex r3, r2, [r0]               ;\
+    TRY(store, storex)                ;\
     cmp r3, #0                        ;\
     bne 1b                            ;\
     dmb                               ;\
@@ -54,7 +78,7 @@ FUNC(__atomic_test_and_set_##size)    ;\
     dmb                               ;\
     mov r2, #1                        ;\
 1:  loadex r1, [r0]                   ;\
-    storex r3, r2, [r0]               ;\
+    TRY(store, storex)                ;\
     cmp r3, #0                        ;\
     bne 1b                            ;\
     dmb                               ;\
@@ -62,9 +86,15 @@ FUNC(__atomic_test_and_set_##size)    ;\
     bx lr                             ;\
 END(__atomic_test_and_set_##size)
 
+#ifdef PLAIN_ATOMICS
+ATOMIC(1, ldrb, strb, ldrb, strb)
+ATOMIC(2, ldrh, strh, ldrh, strh)
+ATOMIC(4, ldr, str, ldr, str)
+#else
 ATOMIC(1, ldrb, strb, ldrexb, strexb)
 ATOMIC(2, ldrh, strh, ldrexh, strexh)
 ATOMIC(4, ldr, str, ldrex, strex)
+#endif
 
 /* stdatomic.h declares these as functions */
 FUNC(atomic_thread_fence)
