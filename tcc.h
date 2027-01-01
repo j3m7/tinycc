@@ -1098,6 +1098,9 @@ struct filespec {
 #define VT_JMP       0x0034  /* value is the consequence of jmp true (even) */
 #define VT_JMPI      0x0035  /* value is the consequence of jmp false (odd) */
 #define VT_LVAL      0x0100  /* var is an lvalue */
+#define VT_INDEX     0x0040  /* of an lvalue in a register: its address is not
+                                in there alone, but 'r + c', or with an r2 'r +
+                                (r2 << c)' (NB_VAR_REGS only) */
 #define VT_SYM       0x0200  /* a symbol value is added */
 #define VT_MUSTCAST  0x0C00  /* value must be casted to be correct (used for
                                 char/short stored in integer registers) */
@@ -1721,6 +1724,10 @@ ST_FUNC int var_reg(SValue *sv);
 ST_FUNC void gen_inc_var(int r, int post, int c);
 ST_FUNC void gen_inc_unused(void);
 ST_FUNC void gen_place(void);
+ST_FUNC void gen_index_take(void);
+ST_FUNC int gen_index_more(int c);
+ST_FUNC void gen_index_addr(void);
+ST_FUNC void gen_index_save(SValue *sv, int c);
 #endif
 
 ST_FUNC void gsym_addr(int t, int a);

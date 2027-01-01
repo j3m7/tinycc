@@ -1376,6 +1376,11 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr,
                     test_lvalue();
             } else {
 #ifdef TCC_TARGET_THUMB
+                /* an operand in memory has its address in one register */
+                if (vtop->r & VT_INDEX) {
+                    gaddrof();
+                    vtop->r |= VT_LVAL;
+                }
                 /* a condition: its jumps end here */
                 if ((vtop->r & VT_VALMASK) == VT_CMP)
                     gv(RC_INT);

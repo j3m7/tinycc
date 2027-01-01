@@ -185,6 +185,11 @@ static int func_base_at;       /* where: below the saved registers of variables 
 static int func_uses_fp;       /* something in the frame is read or written */
 static int inc_end;            /* behind the last 'i++' of a variable in a register, */
 static int inc_mov;            /* and where it copied the old value */
+/* The last shift by 1 to 3 and the last sum for an address, as long as nothing
+   stands behind them: an addition can have the shift in it, a load or store the
+   sum. 'end' is 0 when there is none. */
+static struct { int at, end, reg, from, n; } shifted;
+static struct { int at, end, reg, base, index, c; } sum;
 static CType float_type, double_type, func_float_type, func_double_type;
 
 ST_FUNC void arm_init(struct TCCState *s)
@@ -712,7 +717,21 @@ static int lval_base(SValue *sv, int *off)
     }
     if (v > VT_CONST)
         tcc_error("compiler error! no address in %#x", sv->r);
+    if (sv->r & VT_INDEX) {
+        if (sv->r2 < VT_CONST)
+            tcc_error("compiler error! an index where none can be");
+        *off = c;
+    }
     return intr(v);
+}
+
+/* A load or store at base + index in one instruction. 0 when it isn't one. */
+static int mem_index(int op, int rt, SValue *sv)
+{
+    if (!(sv->r & VT_INDEX) || sv->r2 >= VT_CONST)
+        return 0;
+    ot(t2_mem_idx(op, rt, intr(sv->r & VT_VALMASK), intr(sv->r2), sv->c.i));
+    return 1;
 }
 
 /* A load or store of a small variable needs no address: movw, and the sum in
@@ -759,7 +778,7 @@ static void load_int(int rd, SValue *sv)
         else
             ot(t2_extend(op == T2_LDRB || op == T2_LDRH, op == T2_LDRB || op == T2_LDRSB, rd, rm));
     } else if (sv->r & VT_LVAL) {
-        if (mem_small(mem_op(sv->type.t, 1), rd, sv))
+        if (mem_small(mem_op(sv->type.t, 1), rd, sv) || mem_index(mem_op(sv->type.t, 1), rd, sv))
             return;
         base = lval_base(sv, &off);
         mem(mem_op(sv->type.t, 1), rd, base, off);
@@ -810,7 +829,7 @@ static void store_int(int rt, SValue *sv)
         mov(intr(off), rt);
         return;
     }
-    if (mem_small(mem_op(sv->type.t, 0), rt, sv))
+    if (mem_small(mem_op(sv->type.t, 0), rt, sv) || mem_index(mem_op(sv->type.t, 0), rt, sv))
         return;
     base = lval_base(sv, &off);
     mem(mem_op(sv->type.t, 0), rt, base, off);
@@ -1208,9 +1227,12 @@ void gfunc_call(int nb_args)
     SValue *p;
 
     /* the function that is called keeps the registers of variables */
-    for (p = vstack; p < vtop - nb_args; p++)
+    for (p = vstack; p < vtop - nb_args; p++) {
+        if (p->r & VT_INDEX && p->r2 < TREG_VAR)
+            save_reg(p->r2);
         if ((p->r & VT_VALMASK) < TREG_VAR)
             save_reg(p->r);
+    }
 
     memset(&plan, 0, sizeof plan);
     if (nb_args)
@@ -1220,12 +1242,14 @@ void gfunc_call(int nb_args)
     args_size = (assign_regs(nb_args, &plan, &todo) * 4 + 7) & -8;
     /* Structures are loaded into their registers without a look at what is
        there: the function's address, or where that is read from, leaves them. */
-    t = vtop[-nb_args].r & VT_VALMASK;
-    if (t <= TREG_R3 && todo >> t & 1) {
-        vpushv(&vtop[-nb_args]);
+    p = &vtop[-nb_args];
+    t = p->r & VT_VALMASK;
+    if ((t <= TREG_R3 && todo >> t & 1) || (p->r & VT_INDEX && p->r2 <= TREG_R3 && todo >> p->r2 & 1)) {
+        vpushv(p);
         t = gv(RC_R12);
         vpop();
-        vtop[-nb_args].r = t;
+        p->r = t;
+        p->r2 = VT_CONST;
     }
     gadd_sp(-args_size);
     nb_args += copy_params(&plan, todo);
@@ -1256,7 +1280,7 @@ void gfunc_prolog(Sym *func_sym)
     int pn, sn; /* the next word in core registers, on the stack */
     CType ret_type;
 
-    nb_jumps = 0, func_fixed = 0, func_start = ind, inc_end = 0;
+    nb_jumps = 0, func_fixed = 0, func_start = ind, gen_place();
     nb_zeros = 0, zero_last = 0, zero_end = 0;
     func_syms = symtab_section->data_offset;
     func_relocs = rel ? rel->data_offset : 0;
@@ -1735,10 +1759,137 @@ static int result_reg(void)
     return intr(vtop[-1].r = get_reg_ex(RC_INT, two2mask(vtop[-1].r, vtop[0].r)));
 }
 
+/* the register (TREG_...) with this number */
+static int value_reg(int n)
+{
+    int r = TREG_R0;
+    while (intr(r) != n)
+        r = r == TREG_R12 ? TREG_VAR : r + 1;
+    return r;
+}
+
+/* Is the register used by just one value on the stack? */
+static int used_once(int r)
+{
+    SValue *p;
+    int n = 0;
+
+    for (p = vstack; p <= vtop; p++)
+        n += (p->r & VT_VALMASK) == r || p->r2 == r;
+    return n == 1;
+}
+
+/* One of the two operands is what was just shifted: takes that back, and
+   returns by how much; less than 0 for the first operand. */
+static int take_shift(void)
+{
+    int i;
+
+    for (i = -1; i <= 0; i++)
+        if (!nocode_wanted && shifted.end == ind && vtop[i].r == shifted.reg
+            && !(vtop[i].type.t & VT_BITFIELD) && used_once(shifted.reg)) {
+            ind = shifted.at;
+            shifted.end = 0;
+            vtop[i].r = shifted.from;
+            return i ? -shifted.n : shifted.n;
+        }
+    return 0;
+}
+
+/* 'reg' was just made by an addition that began at 'at': n is the base's
+   number */
+static void sum_is(int at, int reg, int n, int index, int c)
+{
+    sum.end = nocode_wanted ? 0 : ind;
+    sum.at = at, sum.reg = reg, sum.base = value_reg(n), sum.index = index, sum.c = c;
+}
+
+/* The value on top has become an lvalue. If its address is a sum from just now,
+   the load or store computes that itself. */
+ST_FUNC void gen_index_take(void)
+{
+    int bt = vtop->type.t & VT_BTYPE;
+
+    if (nocode_wanted || sum.end != ind || !ind || (vtop->r & (VT_VALMASK | VT_LVAL | VT_INDEX)) != (sum.reg | VT_LVAL)
+        || vtop->type.t & (VT_BITFIELD | VT_ARRAY | VT_VLA)
+#ifdef CONFIG_TCC_BCHECK
+        || vtop->r & VT_MUSTBOUND
+#endif
+        || !used_once(sum.reg))
+        return;
+    if (bt != VT_INT && bt != VT_PTR && bt != VT_BYTE && bt != VT_SHORT && bt != VT_BOOL
+        && (sum.index != VT_CONST || (bt != VT_FLOAT && bt != VT_DOUBLE && bt != VT_LLONG)))
+        return;
+    if (sum.index == VT_CONST && (sum.c < -255 || sum.c > 4095 - 4))
+        return;
+    ind = sum.at;
+    sum.end = 0;
+    vtop->r = (vtop->r & ~VT_VALMASK) | VT_INDEX | sum.base;
+    vtop->r2 = sum.index;
+    vtop->c.i = sum.c;
+    vtop->sym = NULL;
+}
+
+/* The address on top, of an lvalue in a register, grows by c. 0 when the sum
+   has to be computed. */
+ST_FUNC int gen_index_more(int c)
+{
+    int old = vtop->r & VT_INDEX ? vtop->c.i : 0;
+
+    if ((vtop->r & VT_VALMASK) >= VT_CONST || !(vtop->r & VT_LVAL)
+        || (vtop->r & VT_INDEX && vtop->r2 != VT_CONST) || old + c < -255 || old + c > 4095 - 4)
+        return 0;
+    vtop->r |= VT_INDEX;
+    vtop->r2 = VT_CONST;
+    vtop->c.i = old + c;
+    return 1;
+}
+
+/* rd = the address of an lvalue with VT_INDEX */
+static void index_addr(int rd, SValue *sv)
+{
+    int n = intr(sv->r & VT_VALMASK);
+
+    if (sv->r2 < VT_CONST)
+        ot(t2_dp_reg(T2_ADD, 0, rd, n, intr(sv->r2), T2_LSL, sv->c.i));
+    else
+        add_const(rd, n, sv->c.i);
+}
+
+/* The address on top is wanted in a register of its own. */
+ST_FUNC void gen_index_addr(void)
+{
+    int r = get_reg_ex(RC_INT, two2mask(vtop->r, vtop->r2 < VT_CONST ? vtop->r2 : vtop->r));
+
+    if (!(vtop->r & VT_INDEX))
+        return; /* it was put aside for that */
+    index_addr(intr(r), vtop);
+    vtop->r = (vtop->r & ~(VT_VALMASK | VT_INDEX)) | r;
+    vtop->r2 = VT_CONST;
+    vtop->c.i = 0;
+}
+
+/* Puts the address of such an lvalue aside, in the frame at c. */
+ST_FUNC void gen_index_save(SValue *sv, int c)
+{
+    int off = in_fp(c);
+
+    if (t2_mem_imm(T2_STR, T2_LR, FP, off) != T2_NO) {
+        index_addr(T2_LR, sv);
+        ot(t2_mem_imm(T2_STR, T2_LR, FP, off));
+        return;
+    }
+    ot(t2_mem_wb(T2_STR, 1, 0, T2_SP, -4));
+    index_addr(0, sv);
+    add_const(T2_LR, FP, off);
+    ot(t2_mem_imm(T2_STR, 0, T2_LR, 0));
+    ot(t2_mem_wb(T2_LDR, 0, 0, T2_SP, 4));
+}
+
 /* generate an integer binary operation */
 void gen_opi(int op)
 {
-    int a, b, o = 0, s = 0, shift = -1, c;
+    int a, b, o = 0, s = 0, shift = -1, c, n = 0, at;
 
     switch (op) {
     case '+':       o = T2_ADD; break;
@@ -1793,14 +1944,25 @@ void gen_opi(int op)
     }
     if (is_const(vtop)) {
         c = vtop->c.i;
+        /* an offset to what has one just now: both at once */
+        if (op == '+' && !nocode_wanted && sum.end == ind && sum.index == VT_CONST
+            && vtop[-1].r == sum.reg && used_once(sum.reg)
+            && op_const(T2_ADD, 0, 0, 0, (uint32_t)sum.c + c) != T2_NO) {
+            ind = sum.at, sum.end = 0;
+            vtop[-1].r = sum.base;
+            c += sum.c;
+        }
         if (shift >= 0) {
             c &= 31;
             vswap();
             a = one_int();
             vswap();
             b = intr(vtop[-1].r = get_reg_ex(RC_INT, regmask(vtop[-1].r)));
+            n = ind;
             ot(t2_dp_reg(T2_ORR, 0, b, T2_PC, a, c ? shift : T2_LSL, c));
             vtop--;
+            shifted.end = shift == T2_LSL && c >= 1 && c <= 3 && !nocode_wanted ? ind : 0;
+            shifted.at = n, shifted.reg = vtop->r, shifted.from = value_reg(a), shifted.n = c;
             return;
         }
         if (op_const(o, s, 0, 0, c) != T2_NO) {
@@ -1811,13 +1973,21 @@ void gen_opi(int op)
                 b = T2_PC; /* only the flags */
             else
                 b = intr(vtop[-1].r = get_reg_ex(RC_INT, regmask(vtop[-1].r)));
+            n = ind;
             ot(op_const(o, s, b, a, c));
+            if (op == '+' || (op == '-' && o == T2_SUB))
+                sum_is(n, vtop[-1].r, a, VT_CONST, op == '+' ? c : -(uint32_t)c);
             if (b == T2_PC && !c && a < 8 && !nocode_wanted)
                 zero_end = ind, zero_reg = a;
             goto done;
         }
     }
+    if (op == '+')
+        n = take_shift();
     two_ints(&a, &b);
+    if (n < 0) { /* the first one is shifted */
+        c = a, a = b, b = c, n = -n;
+    }
     if (shift >= 0) {
         ot(t2_shift_reg(shift, 0, result_reg(), a, b));
         vtop--;
@@ -1827,7 +1997,10 @@ void gen_opi(int op)
         c = T2_PC;
     else
         c = result_reg();
-    ot(t2_dp_reg(o, s, c, a, b, T2_LSL, 0));
+    at = ind;
+    ot(t2_dp_reg(o, s, c, a, b, T2_LSL, n));
+    if (op == '+')
+        sum_is(at, vtop[-1].r, a, value_reg(b), n);
 done:
     vtop--;
     if (op >= TOK_ULT && op <= TOK_GT)
@@ -1856,7 +2029,7 @@ ST_FUNC void gen_inc_var(int r, int post, int c)
    the code in front of it must not get shorter any more. */
 ST_FUNC void gen_place(void)
 {
-    inc_end = 0;
+    inc_end = shifted.end = sum.end = 0;
 }
 
 /* Nobody wants the value on top of the stack. If it is the old one from just

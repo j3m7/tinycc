@@ -1419,8 +1419,11 @@ static Sym *external_sym(int v, CType *type, int r, AttributeDef *ad)
 ST_FUNC void save_regs(int n)
 {
     SValue *p, *p1;
-    for(p = vstack, p1 = vtop - n; p <= p1; p++)
+    for(p = vstack, p1 = vtop - n; p <= p1; p++) {
+        if (p->r & VT_INDEX)
+            save_reg(p->r2);
         save_reg(p->r);
+    }
 }
 
 /* save r to the memory stack, and mark it as being free */
@@ -1434,14 +1437,32 @@ ST_FUNC void save_reg(int r)
 ST_FUNC void save_reg_upstack(int r, int n)
 {
     int l, size, align, bt, r2;
-    SValue *p, *p1, sv;
+    SValue *p, *p1, *q, sv;
 
     if ((r &= VT_VALMASK) >= VT_CONST)
         return;
     if (nocode_wanted)
         return;
+    p1 = vtop - n;
+#ifdef NB_VAR_REGS
+    /* an address made of this register: the sum is what is saved */
+    for (p = vstack; p <= p1; p++) {
+        if (!(p->r & VT_INDEX) || ((p->r & VT_VALMASK) != r && p->r2 != r))
+            continue;
+        sv = *p;
+        l = get_temp_local_var(PTR_SIZE, PTR_SIZE, &r2);
+        gen_index_save(&sv, l);
+        for (q = p; q <= p1; q++)
+            if (q->r & VT_INDEX && !((q->r ^ sv.r) & VT_VALMASK) && q->r2 == sv.r2 && q->c.i == sv.c.i) {
+                q->r = (q->r & ~(VT_VALMASK | VT_INDEX)) | VT_LLOCAL;
+                q->sym = NULL;
+                q->r2 = r2;
+                q->c.i = l;
+            }
+    }
+#endif
     l = r2 = 0;
-    for(p = vstack, p1 = vtop - n; p <= p1; p++) {
+    for(p = vstack; p <= p1; p++) {
         if ((p->r & VT_VALMASK) == r || p->r2 == r) {
             /* must save value on stack if not already done */
             if (!l) {
@@ -1612,6 +1633,10 @@ static void move_reg(int r, int s, int t)
 /* get address of vtop (vtop MUST BE an lvalue) */
 ST_FUNC void gaddrof(void)
 {
+#ifdef NB_VAR_REGS
+    if (vtop->r & VT_INDEX)
+        gen_index_addr();
+#endif
     vtop->r &= ~VT_LVAL;
     /* tricky: if saved lvalue, then we can go back to lvalue */
     if ((vtop->r & VT_VALMASK) == VT_LLOCAL)
@@ -1771,6 +1796,10 @@ static void tcc_debug_end_scope(Sym *b, int bounds)
 static void incr_offset(int offset)
 {
     int t = vtop->type.t;
+#ifdef NB_VAR_REGS
+    if (gen_index_more(offset))
+        return;
+#endif
     gaddrof(); /* remove VT_LVAL */
     vtop->type.t = VT_PTRDIFF_T; /* set scalar type */
     vpushs(offset);
@@ -1952,6 +1981,13 @@ ST_FUNC int gv(int rc)
         if (!r_ok || !r2_ok) {
 
             if (!r_ok) {
+#ifdef NB_VAR_REGS
+                /* the register of an index can take the value too */
+                if (vtop->r & VT_INDEX && vtop->r2 < VT_CONST && !(reg_classes[r] & rc)
+                    && reg_classes[vtop->r2] & rc)
+                    r = get_reg_ex(rc, reg_classes[vtop->r2] & ~RC_INT);
+                else
+#endif
                 if (1 /* we can 'mov (r),r' in cases */
                     && r < VT_CONST
                     && (reg_classes[r] & rc)
@@ -1978,6 +2014,9 @@ ST_FUNC int gv(int rc)
                 } else if (vtop->r & VT_LVAL) {
                     /* We do not want to modifier the long long pointer here.
                        So we save any other instances down the stack */
+#ifdef NB_VAR_REGS
+                    if (r == (vtop->r & VT_VALMASK) || r == vtop->r2)
+#endif
                     save_reg_upstack(vtop->r, 1);
                     /* load from memory */
                     vtop->type.t = load_type;
@@ -2010,6 +2049,9 @@ ST_FUNC int gv(int rc)
                     vset_VT_JMP();
                 /* one register type load */
                 load(r, vtop);
+#ifdef NB_VAR_REGS
+                vtop->r2 = VT_CONST; /* an index it may have been */
+#endif
             }
         }
         vtop->r = r;
@@ -3238,6 +3280,10 @@ op_err:
         }
     }
     // Make sure that we have converted to an rvalue:
+#ifdef NB_VAR_REGS
+    if (var_reg(vtop) >= 0)
+        vtop->r = var_reg(vtop); /* no copy of it is needed */
+#endif
     if (vtop->r & VT_LVAL)
         gv(RC_TYPE(vtop->type.t));
 }
@@ -3984,7 +4030,7 @@ ST_FUNC void vstore(void)
                 var_changes(r, 2);
                 load(r, vtop);
                 if (vtop->r & VT_LVAL)
-                    vtop->r = r;
+                    vtop->r = r, vtop->r2 = VT_CONST;
                 vswap();
                 vtop--;
                 return;
@@ -5590,6 +5636,9 @@ ST_FUNC void indir(void)
         if (tcc_state->do_bounds_check)
             vtop->r |= VT_MUSTBOUND;
 #endif
+#ifdef NB_VAR_REGS
+        gen_index_take();
+#endif
     }
 }
 
@@ -6517,6 +6566,9 @@ special_math_val:
             }
             if (unaligned)
                 vtop->r |= VT_UNALIGNED;
+#ifdef NB_VAR_REGS
+            gen_index_take();
+#endif
             next();
         } else if (tok == '[') {
             next();
