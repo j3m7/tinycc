@@ -289,6 +289,12 @@ behaves like an unnamed one.
 @item -fdollars-in-identifiers
 Allow dollar signs in identifiers
 
+@item -fno-register-locals
+Keep all local variables in memory. Otherwise, for the RP2350, up to six in
+each function live in registers: of those with a type of one word, whose address
+isn't taken, the ones that are used most, where a loop counts more. None does in
+a function that has @code{asm} or calls @code{setjmp}, nor with @option{-g}.
+
 @item -freverse-funcargs
 Evaluate function arguments right to left.
 
@@ -484,7 +490,8 @@ Specify content of next input file: respectively C, assembly, binary, or none.
 @item -O[n]
 @option{-O0} keeps the code in the order of the source: the third expression
 of a @code{for} stands before the body. Otherwise it is moved behind it, which
-is faster, and @code{__OPTIMIZE__} is defined. Every other level, @option{-Os}
+is faster, and @code{__OPTIMIZE__} is defined. It also keeps all variables in
+memory (see @option{-fno-register-locals}). Every other level, @option{-Os}
 too, is the same as no option.
 
 @item -M

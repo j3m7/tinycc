@@ -136,7 +136,7 @@ ST_FUNC void expect(const char *msg)
 #endif
 
 #define TOKSYM_TAL_SIZE (256 * 1024) /* allocator for TokenSym in table_ident */
-#define TOKSTR_TAL_SIZE (256 * 1024) /* allocator for TokenString instances */
+#define TOKSTR_TAL_SIZE (32 * 1024) /* allocator for TokenString instances; small, as one that stays keeps its whole piece */
 
 typedef struct TinyAlloc {
     uint8_t *p;
@@ -1002,7 +1002,7 @@ ST_INLN void tok_str_new(TokenString *s)
 {
     s->str = NULL;
     s->len = s->need_spc = 0;
-    s->allocated_len = 0;
+    s->allocated_len = s->own_room = 0;
     s->last_line_num = -1;
     s->last_packing = -1;
 }
@@ -1035,7 +1035,8 @@ ST_FUNC int *tok_str_realloc(TokenString *s, int new_size)
     while (size < new_size)
         size = size * 2;
     if (size > s->allocated_len) {
-        str = tal_realloc(&tokstr_alloc, s->str, size * sizeof(int));
+        str = s->own_room ? tcc_realloc(s->str, size * sizeof(int))
+            : tal_realloc(&tokstr_alloc, s->str, size * sizeof(int));
         s->allocated_len = size;
         s->str = str;
     }
@@ -1177,7 +1178,7 @@ static void tok_str_add2_spc(TokenString *s, int t, CValue *cv)
 }
 
 /* get a token from an integer array and increment pointer. */
-static inline void tok_get(int *t, const int **pp, CValue *cv)
+ST_FUNC void tok_get(int *t, const int **pp, CValue *cv)
 {
     const int *p = *pp;
     int n, *tab;

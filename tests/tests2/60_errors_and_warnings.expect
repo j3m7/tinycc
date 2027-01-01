@@ -317,3 +317,6 @@ bar 15 12 34
 
 [test_end_behind_arrow]
 60_errors_and_warnings.c:733: error: field name expected
+
+[test_body_paren]
+60_errors_and_warnings.c:740: error: ')' expected (got ';')

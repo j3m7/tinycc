@@ -732,4 +732,16 @@ int f(int n)
 struct s { int a; };
 int f(struct s *s) { return _Generic(1, int: s->); }
 
+#elif defined test_body_paren
+
+int f(int a, int b)
+{
+    int s = a
+        + (b * 2;
+    return s;
+}
+int g(void)
+{
+    return 1;
+}
 #endif

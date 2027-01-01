@@ -461,6 +461,12 @@ typedef struct TokenSym {
     struct Sym *sym_struct; /* direct pointer to structure */
     struct Sym *sym_identifier; /* direct pointer to identifier */
     int tok; /* token number */
+#ifdef NB_VAR_REGS
+    /* local variables in registers: what the look through a function found */
+    unsigned var_func; /* the function the next two are for */
+    unsigned uses : 26; /* how often it stands there; more in loops */
+    unsigned var_info : 6;
+#endif
     int len;
     char str[1];
 } TokenSym;
@@ -694,6 +700,7 @@ typedef struct TokenString {
     struct TokenString *prev;
     const int *prev_ptr;
     char alloc;
+    char own_room; /* 'str' comes from tcc_malloc(), not from the pool */
 } TokenString;
 
 /* GNUC attribute definition */
@@ -773,6 +780,7 @@ struct TCCState {
     unsigned char static_link; /* if true, static linking is performed */
     unsigned char static_pie; /* static, and can lie anywhere in memory */
     unsigned stack_size, heap_size; /* wishes of a program for SOS, or 0 */
+    unsigned char register_locals; /* -fregister-locals: the default */
     unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
     unsigned char fdpic_said; /* by an option, so it isn't the default */
     unsigned small_data; /* the largest variable that lies near r9, in bytes */
@@ -1688,6 +1696,16 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
 /* ------------ xxx-gen.c ------------ */
 ST_DATA const char * const target_machine_defs;
 ST_DATA const int reg_classes[NB_REGS];
+#ifdef NB_VAR_REGS
+ST_DATA int func_vars, func_vars_used, func_new_frame, func_has_asm, func_moves_sp;
+ST_FUNC int var_wanted(CType *type, int v);
+ST_FUNC int var_unused(int v);
+ST_FUNC int var_take(CType *type, int v);
+ST_FUNC int var_reg(SValue *sv);
+ST_FUNC void gen_inc_var(int r, int post, int c);
+ST_FUNC void gen_inc_unused(void);
+ST_FUNC void gen_place(void);
+#endif
 
 ST_FUNC void gsym_addr(int t, int a);
 ST_FUNC void gsym(int t);
