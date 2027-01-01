@@ -51,6 +51,7 @@ ST_FUNC int code_reloc (int reloc_type)
 	case R_ARM_THM_MOVW_BREL_NC:
 	case R_ARM_THM_MOVT_BREL:
 	case R_ARM_THM_MOVW_BREL:
+	case R_ARM_THM_NEAR_BREL12:
 	case R_ARM_THM_FUNCDESC_BREL:
 	case R_ARM_THM_FUNCDESC_GOT:
 	case R_ARM_FUNCDESC:
@@ -121,6 +122,7 @@ ST_FUNC int gotplt_entry_type (int reloc_type)
 	case R_ARM_THM_MOVW_BREL_NC:
 	case R_ARM_THM_MOVT_BREL:
 	case R_ARM_THM_MOVW_BREL:
+	case R_ARM_THM_NEAR_BREL12:
 	case R_ARM_THM_FUNCDESC_BREL:
 	case R_ARM_THM_FUNCDESC_GOT:
 	case R_ARM_FUNCDESC:
@@ -218,6 +220,28 @@ static void thm_set_mov_imm(unsigned char *ptr, unsigned x)
     write16le(ptr + 2, (read16le(ptr + 2) & 0x8f00) | (x >> 8 & 7) << 12 | (x & 0xff));
 }
 
+/* R_ARM_THM_NEAR_BREL12: the constant in a load, a store or an addw with r9, the
+   register to *rt; -1 for any other instruction. */
+ST_FUNC int thm_near(unsigned char *ptr, int *rt)
+{
+    int a = read16le(ptr), b = read16le(ptr + 2), r;
+
+    if ((a & 0xfbff) == 0xf209 && !(b & 0x8000)) {
+        r = b >> 8 & 15;
+        b = (a & 0x400) << 1 | (b & 0x7000) >> 4 | (b & 0xff);
+    } else if (a == 0xf8d9 || a == 0xf899 || a == 0xf8b9 || a == 0xf999 || a == 0xf9b9
+               || a == 0xf8c9 || a == 0xf889 || a == 0xf8a9) {
+        r = b >> 12;
+        b &= 0xfff;
+    } else
+        return -1;
+    if (r == 13 || r == 15)
+        return -1;
+    if (rt)
+        *rt = r;
+    return b;
+}
+
 /* -mfdpic: all that is counted from the start of the module's table, which is
    in r9, and the descriptors of functions */
 static void relocate_fdpic(TCCState *s1, int sym_index, int type, unsigned char *ptr, addr_t val)
@@ -273,6 +297,19 @@ static void relocate_fdpic(TCCState *s1, int sym_index, int type, unsigned char 
     }
     if (sym->st_shndx == SHN_UNDEF && !desc) {
         tcc_error_noabort("the address of weak '%s' is taken as if it were defined", name);
+        return;
+    }
+    if (type == R_ARM_THM_NEAR_BREL12) {
+        int c = thm_near(ptr, NULL);
+        val += c - base;
+        if (c < 0 || val > 4095)
+            tcc_error_noabort(c < 0 ? "'%s' is found from r9 by an instruction that can't do that"
+                : "'%s' is too far from the start of the data", name);
+        else if ((read16le(ptr) & 0xfbff) == 0xf209) {
+            write16le(ptr, (read16le(ptr) & 0xfbff) | (val & 0x800) >> 1);
+            write16le(ptr + 2, (read16le(ptr + 2) & 0x8f00) | (val & 0x700) << 4 | (val & 0xff));
+        } else
+            write16le(ptr + 2, (read16le(ptr + 2) & 0xf000) | val);
         return;
     }
     val += (int16_t)thm_mov_imm(ptr) - base;
@@ -486,6 +523,7 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
                 val >>= 16;
             thm_set_mov_imm(ptr, val);
             return;
+        case R_ARM_THM_NEAR_BREL12:
         case R_ARM_THM_MOVW_BREL:
         case R_ARM_THM_MOVW_BREL_NC:
         case R_ARM_THM_MOVT_BREL:

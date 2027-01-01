@@ -532,7 +532,7 @@ static void add_const(int rd, int rn, int c)
    beside the code, or with the data as it has addresses in it. So its address is
    loaded from the table. A function's address is that of its descriptor, two
    words with the address of the code and its module's r9 (FDPIC ABI). */
-enum { BY_PC, BY_TABLE, IS_SMALL, IS_LARGE, IS_FUNC };
+enum { BY_PC, BY_TABLE, IS_NEAR, IS_SMALL, IS_LARGE, IS_FUNC };
 
 /* the last member is an array without a size: a definition can be larger */
 static int is_open(CType *type)
@@ -550,7 +550,7 @@ static int sym_place(Sym *sym, int c)
     ElfSym *esym;
     Section *s;
     CType *t = &sym->type;
-    int size, align, small;
+    int size, align, small, near;
 
     if ((t->t & VT_BTYPE) == VT_FUNC)
         return IS_FUNC;
@@ -565,10 +565,16 @@ static int sym_place(Sym *sym, int c)
     size = (t->t & VT_BTYPE) == VT_VOID || is_open(t) ? -1 : type_size(t, &align);
     /* outside of the object the sum could be less than 0 or more than 64 KB */
     small = size >= 0 && size <= tcc_state->small_data && c >= 0 && c <= size;
+    /* If it isn't near after all, the linker makes an access of its own, which
+       uses the stack for a moment: not where asm may have changed sp. Only with
+       the new frame is it known in time whether the function has any. */
+    near = small && size <= NEAR_SIZE && c < size && tcc_state->near_data && func_new_frame && !func_has_asm;
     if (esym && esym->st_shndx != SHN_UNDEF && esym->st_shndx < SHN_LORESERVE) {
         s = tcc_state->sections[esym->st_shndx];
         if (s == rodata_section || (s->sh_flags & SHF_EXECINSTR))
             return BY_PC;
+        if (!strcmp(s->name, ".sdata.near") || !strcmp(s->name, ".sbss.near"))
+            return near ? IS_NEAR : small ? IS_SMALL : IS_LARGE;
         if (!strcmp(s->name, ".sdata") || !strcmp(s->name, ".sbss"))
             return small ? IS_SMALL : IS_LARGE;
         /* what else is only read may get addresses in it, and be moved */
@@ -576,7 +582,7 @@ static int sym_place(Sym *sym, int c)
     }
     while ((t->t & (VT_BTYPE|VT_ARRAY)) == (VT_PTR|VT_ARRAY))
         t = &t->ref->type;
-    return t->t & VT_CONSTANT ? BY_TABLE : small ? IS_SMALL : IS_LARGE;
+    return t->t & VT_CONSTANT ? BY_TABLE : near ? IS_NEAR : small ? IS_SMALL : IS_LARGE;
 }
 
 static void base_addr(int rd, Sym *sym, int c)
@@ -588,6 +594,11 @@ static void base_addr(int rd, Sym *sym, int c)
         greloc(cur_text_section, sym, ind, place == IS_FUNC ? R_ARM_THM_FUNCDESC_GOT : R_ARM_THM_GOT_BREL12);
         emit(t2_mem_imm(T2_LDR, rd, BASE, 0));
         add_const(rd, rd, c);
+        return;
+    }
+    if (place == IS_NEAR) {
+        greloc(cur_text_section, sym, ind, R_ARM_THM_NEAR_BREL12);
+        ot(t2_addw(0, rd, BASE, c));
         return;
     }
     if (place == IS_LARGE) {
@@ -828,15 +839,21 @@ static int mem_index(int op, int rt, SValue *sv)
     return 1;
 }
 
-/* A load or store of a small variable needs no address: movw, to rt or for a
-   store to another one, and the sum in the instruction itself. 0 when it isn't one. */
+/* A load or store of a small variable needs no address: the smallest ones are
+   near enough to r9 for one instruction; else movw, to rt or for a store to
+   another one, and the sum in the instruction itself. 0 when it isn't one. */
 static int mem_small(int op, int rt, SValue *sv)
 {
-    int c = sv->c.i, t;
+    int c = sv->c.i, t, place;
 
     if (!tcc_state->fdpic || (sv->r & (VT_VALMASK | VT_SYM)) != (VT_CONST | VT_SYM)
-        || (sv->sym->type.t & VT_TLS) || sym_place(sv->sym, c) != IS_SMALL)
+        || (sv->sym->type.t & VT_TLS) || (place = sym_place(sv->sym, c), place != IS_SMALL && place != IS_NEAR))
         return 0;
+    if (place == IS_NEAR) {
+        greloc(cur_text_section, sv->sym, ind, R_ARM_THM_NEAR_BREL12);
+        ot(t2_mem_imm(op, rt, BASE, c));
+        return 1;
+    }
     greloc(cur_text_section, sv->sym, ind, R_ARM_THM_MOVW_BREL);
     t = is_load(op) ? rt : take_reg(rt);
     ot(t2_movw(0, t, c));

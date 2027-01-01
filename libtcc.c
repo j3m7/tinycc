@@ -895,6 +895,7 @@ LIBTCCAPI TCCState *tcc_new(void)
     s->tcc_ext = 1;
     s->nocommon = 1;
     s->small_data = 1024;
+    s->near_data = 4095;
 #ifdef TCC_TARGET_THUMB
     s->fdpic = CONFIG_TCC_FDPIC;
 #endif
@@ -2183,6 +2184,14 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
                 if (!isnum(optarg[17]) || *e || n > 0x7fff) /* movw's addend has a sign */
                     return tcc_error_noabort("invalid size '%s'", optarg + 17);
                 s->small_data = n;
+                continue;
+            }
+            if (!strncmp(optarg, "near-data-limit=", 16)) {
+                char *e;
+                unsigned long n = strtoul(optarg + 16, &e, 0);
+                if (!isnum(optarg[16]) || *e || n > 4095)
+                    return tcc_error_noabort("invalid size '%s'", optarg + 16);
+                s->near_data = n;
                 continue;
             }
             return tcc_error_noabort("unsupported option '%s': this makes code for"

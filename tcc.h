@@ -791,6 +791,7 @@ struct TCCState {
     unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
     unsigned char fdpic_said; /* by an option, so it isn't the default */
     unsigned small_data; /* the largest variable that lies near r9, in bytes */
+    unsigned near_data; /* so far behind r9 one instruction reaches the smallest ones; 0: none is used so */
     Section *func_descs; /* the pairs that function pointers point to */
     unsigned char rdynamic; /* if true, all symbols are exported */
     unsigned char symbolic; /* if true, resolve symbols in the current module first */
@@ -1666,7 +1667,8 @@ ST_FUNC void list_elf_symbols(TCCState *s, void *ctx,
     void (*symbol_cb)(void *ctx, const char *name, const void *val));
 ST_FUNC int set_global_sym(TCCState *s1, const char *name, Section *sec, addr_t offs);
 #ifdef TCC_TARGET_THUMB
-ST_FUNC Section *small_section(TCCState *s1, int has_init);
+#define NEAR_SIZE 8 /* the largest variable, and alignment, for one instruction from r9 */
+ST_FUNC Section *small_section(TCCState *s1, int has_init, int size, int align);
 #endif
 
 /* Browse each elem of type <type> in section <sec> starting at elem <startoff>
@@ -1711,6 +1713,9 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym); /* in tccelf.c */
 #endif
 
 ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr, addr_t addr, addr_t val);
+#ifdef TCC_TARGET_THUMB
+ST_FUNC int thm_near(unsigned char *ptr, int *rt);
+#endif
 
 /* ------------ xxx-gen.c ------------ */
 ST_DATA const char * const target_machine_defs;

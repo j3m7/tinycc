@@ -2530,6 +2530,7 @@ typedef Elf32_Addr Elf32_Conflict;
 #define R_ARM_THM_FUNCDESC_GOT	113	/* our own (R_ARM_PRIVATE_1): ldr, the entry with its address */
 #define R_ARM_RELATIVE_CODE	114	/* our own (R_ARM_PRIVATE_2): as R_ARM_RELATIVE, moved with the code */
 #define R_ARM_RELATIVE_DATA	115	/* our own (R_ARM_PRIVATE_3): the same, with the data */
+#define R_ARM_THM_NEAR_BREL12	116	/* our own (R_ARM_PRIVATE_4): ldr, str or addw, a variable from there */
 #define R_ARM_THM_GOT_BREL12	131	/* ldr, an entry of the table */
 #define R_ARM_GOTFUNCDESC	161	/* these four: FDPIC */
 #define R_ARM_GOTOFFFUNCDESC	162

@@ -1903,9 +1903,10 @@ static void add_init_array_defines(TCCState *s1, const char *section_name)
 
 #ifdef TCC_TARGET_THUMB
 /* the section for a small variable, near r9 */
-ST_FUNC Section *small_section(TCCState *s1, int has_init)
+ST_FUNC Section *small_section(TCCState *s1, int has_init, int size, int align)
 {
-    const char *name = has_init ? ".sdata" : ".sbss";
+    int near = s1->near_data && size > 0 && size <= NEAR_SIZE && align <= NEAR_SIZE;
+    const char *name = has_init ? near ? ".sdata.near" : ".sdata" : near ? ".sbss.near" : ".sbss";
     Section *s = have_section(s1, name);
     return s ? s : new_section(s1, name, has_init ? SHT_PROGBITS : SHT_NOBITS, SHF_ALLOC | SHF_WRITE);
 }
@@ -2313,7 +2314,7 @@ ST_FUNC void resolve_common_syms(TCCState *s1)
 	    Section *bss = bss_section;
 #ifdef TCC_TARGET_THUMB
             if (s1->fdpic && sym->st_size <= s1->small_data)
-                bss = small_section(s1, 0);
+                bss = small_section(s1, 0, sym->st_size, sym->st_value);
 #endif
 	    sym->st_value = section_add(bss, sym->st_size,
 					sym->st_value);
@@ -2726,17 +2727,21 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
                 k = 0x60;
             else if (s == s1->func_descs)
                 k = 0x61;
-            else if (!strcmp(s->name, ".sdata"))
+            else if (!strcmp(s->name, ".sdata.near"))
                 k = 0x62;
-            else if (s == bss_section)
-                k = 0x72;
-            else if (!strcmp(s->name, ".sbss"))
+            else if (!strcmp(s->name, ".sbss.near"))
                 k = s->sh_type == SHT_NOBITS ? 0x70 : 0x63;
+            else if (!strcmp(s->name, ".sdata"))
+                k = 0x64;
+            else if (s == bss_section)
+                k = 0x73;
+            else if (!strcmp(s->name, ".sbss"))
+                k = s->sh_type == SHT_NOBITS ? 0x71 : 0x65;
             else if (s->sh_type == SHT_NOBITS)
-                k = 0x71;
+                k = 0x72;
             else if (s != data_section && strcmp(s->name, ".data.rel.ro")
                      && s->sh_type == SHT_PROGBITS)
-                k = 0x64;
+                k = 0x66;
         }
 #endif
         k += j;
@@ -3952,6 +3957,98 @@ static void make_func_descs(TCCState *s1)
     }
 }
 
+/* -mfdpic: how far behind r9 the symbol is at most. The sections' places aren't
+   known yet, only their sizes and what can be in front of each: .sbss.near is
+   in front of .sdata only if it is in the file. An empty section can still
+   have an alignment. */
+#define NOT_NEAR 0x80000000u
+static unsigned long long near_most(TCCState *s1, ElfW(Sym) *sym)
+{
+    static const char *const names[] = { ".sdata.near", ".sbss.near", ".sdata", ".sbss" };
+    static const char front[] = { 0, 1 | 4, 1 | 2, 1 | 2 | 4 };
+    unsigned long long at = s1->got->data_offset + s1->func_descs->data_offset + s1->func_descs->sh_addralign - 1;
+    Section *s, *to = s1->sections[sym->st_shndx];
+    int i, k;
+
+    for (k = 0; k < 4 && strcmp(to->name, names[k]); k++)
+        ;
+    if (k == 4)
+        return NOT_NEAR;
+    for (i = 1; i < s1->nb_sections; i++) {
+        s = s1->sections[i];
+        if ((s->sh_flags & SHF_ALLOC) && (s->sh_flags & SHF_WRITE) && !s->data_offset && s->sh_addralign)
+            at += s->sh_addralign - 1;
+    }
+    for (i = 0; i < 4; i++)
+        if ((front[k] >> i & 1) && (s = have_section(s1, names[i])))
+            at += s->sh_addralign - 1 + s->data_offset;
+    return at + to->sh_addralign - 1 + sym->st_value;
+}
+
+/* -mfdpic: a load, a store or an address by one instruction from r9, of a
+   variable that is too far for that, becomes a jump to some of its own, which
+   come back. The flags stay. A store has to put a register aside below sp. */
+static void make_far(TCCState *s1)
+{
+    Section *s, *sr, *far = NULL;
+    ElfW_Rel *rel;
+    int i, n = s1->nb_sections;
+
+    for (i = 1; i < n; i++) {
+        sr = s1->sections[i];
+        if (sr->sh_type != SHT_RELX || sr->link != symtab_section || !sr->sh_info)
+            continue;
+        s = s1->sections[sr->sh_info];
+        for_each_elem(sr, 0, rel, ElfW_Rel) {
+            int sym_index = ELFW(R_SYM)(rel->r_info), c, rt, ry, a, back;
+            ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + sym_index;
+            unsigned char *p = s->data + rel->r_offset, *q;
+            unsigned long at, start;
+            char name[200];
+
+            if (ELFW(R_TYPE)(rel->r_info) != R_ARM_THM_NEAR_BREL12 || (c = thm_near(p, &rt)) < 0
+                || sym->st_shndx == SHN_UNDEF || sym->st_shndx >= SHN_LORESERVE
+                || near_most(s1, sym) + c <= s1->near_data)
+                continue;
+            if (!far) {
+                far = new_section(s1, ".text.far", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR);
+                far->sh_addralign = 4;
+            }
+            a = read16le(p);
+            start = far->data_offset;
+            ry = rt;
+            if ((a & 0xff10) == 0xf800 && (a & 0x80)) { /* a store: str ry, [sp, #-8]! */
+                ry = rt == 0;
+                q = section_ptr_add(far, 4);
+                write16le(q, 0xf84d), write16le(q + 2, ry << 12 | 0xd08);
+            }
+            at = far->data_offset;
+            q = section_ptr_add(far, 4); /* movw ry, #(variable - r9) */
+            write16le(q, 0xf240 | (c & 0x800) >> 1), write16le(q + 2, (c & 0x700) << 4 | ry << 8 | (c & 0xff));
+            put_elf_reloc(symtab_section, far, at, R_ARM_THM_MOVW_BREL, sym_index);
+            q = section_ptr_add(far, 4);
+            if ((a & 0xfbff) == 0xf209) /* add rt, r9, rt */
+                write16le(q, 0xeb09), write16le(q + 2, rt << 8 | rt);
+            else /* with a register instead of the constant */
+                write16le(q, a - 0x80), write16le(q + 2, rt << 12 | ry);
+            if (ry != rt) { /* ldr ry, [sp], #8 */
+                q = section_ptr_add(far, 4);
+                write16le(q, 0xf85d), write16le(q + 2, ry << 12 | 0xb08);
+            }
+            at = far->data_offset;
+            q = section_ptr_add(far, 4);
+            write16le(q, 0xf7ff), write16le(q + 2, 0xbffe); /* b.w */
+            snprintf(name, sizeof name, "%s@far", (char *)symtab_section->link->data
+                + ((ElfW(Sym) *)symtab_section->data)[sym_index].st_name);
+            back = put_elf_sym(symtab_section, rel->r_offset + 4 + 1, 0, ELFW(ST_INFO)(STB_LOCAL, STT_FUNC), 0, s->sh_num, NULL);
+            put_elf_reloc(symtab_section, far, at, R_ARM_THM_JUMP24, back);
+            a = put_elf_sym(symtab_section, start + 1, far->data_offset - start, ELFW(ST_INFO)(STB_LOCAL, STT_FUNC), 0, far->sh_num, name);
+            write16le(p, 0xf7ff), write16le(p + 2, 0xbffe);
+            rel->r_info = ELFW(R_INFO)(a, R_ARM_THM_JUMP24);
+        }
+    }
+}
+
 /* -mfdpic: code and constants lie at any distance from what is written. So
    nothing on one side is found from the place of the other. */
 static void check_sides(TCCState *s1)
@@ -3986,6 +4083,7 @@ static void check_sides(TCCState *s1)
             case R_ARM_THM_FUNCDESC_GOT:
             case R_ARM_THM_GOT_BREL12:
                 break;
+            case R_ARM_THM_NEAR_BREL12:
             case R_ARM_THM_MOVW_BREL:
             case R_ARM_THM_MOVW_BREL_NC:
             case R_ARM_THM_MOVT_BREL:
@@ -4075,6 +4173,7 @@ static int elf_output_pie(TCCState *s1, const char *filename)
         i = build_got(s1);
         build_got_entries(s1, i);
         make_func_descs(s1);
+        make_far(s1);
     } else
         build_got_entries(s1, 0);
     if (s1->nb_errors)
@@ -4121,15 +4220,17 @@ static int elf_output_pie(TCCState *s1, const char *filename)
         goto the_end;
     if (s1->fdpic) {
         check_sides(s1);
-        /* with sections of the program's own behind it, .sbss is in the file */
-        dynrel = have_section(s1, ".sbss");
-        for (i = 1; dynrel && i < s1->nb_sections; i++) {
+        /* with sections of the program's own behind them, .sbss and .sbss.near are in the file */
+        for (i = 1; i < s1->nb_sections; i++) {
             s = s1->sections[i];
             if (s->sh_type == SHT_PROGBITS && (s->sh_flags & (SHF_ALLOC | SHF_WRITE)) == (SHF_ALLOC | SHF_WRITE)
                 && s->data_offset && s != data_section && s != s1->got && s != s1->func_descs
-                && strcmp(s->name, ".data.rel.ro") && strcmp(s->name, ".sdata")) {
-                dynrel->sh_type = SHT_PROGBITS;
-                section_realloc(dynrel, dynrel->data_offset);
+                && strcmp(s->name, ".data.rel.ro") && strcmp(s->name, ".sdata") && strcmp(s->name, ".sdata.near")) {
+                for (i = 0; i < 2; i++)
+                    if ((dynrel = have_section(s1, i ? ".sbss" : ".sbss.near"))) {
+                        dynrel->sh_type = SHT_PROGBITS;
+                        section_realloc(dynrel, dynrel->data_offset);
+                    }
                 break;
             }
         }

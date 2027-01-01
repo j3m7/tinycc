@@ -9333,7 +9333,7 @@ static void decl_initializer_alloc(CType *type, AttributeDef *ad, int r,
 #ifdef TCC_TARGET_THUMB
             } else if (tcc_state->fdpic && size <= tcc_state->small_data
                        && (has_init || tcc_state->nocommon)) {
-                sec = small_section(tcc_state, has_init);
+                sec = small_section(tcc_state, has_init, size, align);
 #endif
             } else if (has_init) {
 		sec = data_section;
