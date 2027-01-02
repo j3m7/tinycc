@@ -67,6 +67,10 @@ while [ $i -lt 64 ]; do
     i=$((i + 1))
 done
 [ "$(echo "$lengths" | tr ' ' '\n' | sort -u | grep -c .)" = 16 ] || { echo "WRONG: not each length of the last block was tried:$lengths"; bad=1; }
+# without -nostdlib a library has the C library behind it, and not what a program begins with
+mkdir -p own/lib; $t -B"$b" -c b.c -o own/lib/crt1.o; echo 'int put(void) { return 4; }' > put.c; $t -B"$b" -mfdpic -c put.c; $t -ar rcs own/lib/libc.a put.o
+cp "$b/thumb-libtcc1.a" own/lib/; echo 'int put(void); int f(void) { return put(); }' > lc.c
+$t -Bown -I"$b/include" -mfdpic -shared -Wl,-soname=l.so -o l.so lc.c lib.S > log 2>&1 || { echo "WRONG: a library with the C library: $(cat log)"; bad=1; }
 # names wanted weakly
 echo 'int opt(void) __attribute__((weak)); int has(void) { return opt != 0; }' > wk.c; echo 'int opt(void) { return 1; }' > opt.c; echo 'int opt(void); int uses(void) { return opt(); }' > st.c
 $t -B"$b" -c opt.c && $t -ar rcs opt.a opt.o
