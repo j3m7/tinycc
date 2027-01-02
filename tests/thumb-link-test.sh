@@ -78,6 +78,11 @@ done
 mkdir -p own/lib; $t -B"$b" -c b.c -o own/lib/crt1.o; echo 'int put(void) { return 4; }' > put.c; $t -B"$b" -mfdpic -c put.c; $t -ar rcs own/lib/libc.a put.o
 cp "$b/thumb-libtcc1.a" own/lib/; echo 'int put(void); int f(void) { return put(); }' > lc.c
 $t -Bown -I"$b/include" -mfdpic -shared -Wl,-soname=l.so -o l.so lc.c lib.S > log 2>&1 || { echo "WRONG: a library with the C library: $(cat log)"; bad=1; }
+# one whose files have no note gets lib_note.o, and one that has its own doesn't need it
+if $t -Bown -I"$b/include" -mfdpic -shared -Wl,-soname=l.so -o l.so lc.c > log 2>&1 || ! grep -q lib_note.o log; then echo "WRONG: a library without a note: $(cat log)"; bad=1; fi
+$t -B"$b" -mfdpic -c lib.S -o own/lib/lib_note.o
+$t -Bown -I"$b/include" -mfdpic -shared -Wl,-soname=l.so -o l.so lc.c > log 2>&1 && [ "$(LC_ALL=C grep -abo SOS l.so | wc -l)" = 1 ] || { echo "WRONG: a library gets no note: $(cat log)"; bad=1; }
+$t -Bown -I"$b/include" -mfdpic -shared -Wl,-soname=l.so -o l.so lc.c lib.S > log 2>&1 && [ "$(LC_ALL=C grep -abo SOS l.so | wc -l)" = 1 ] || { echo "WRONG: a library with its own note: $(cat log)"; bad=1; }
 # names wanted weakly
 echo 'int opt(void) __attribute__((weak)); int has(void) { return opt != 0; }' > wk.c; echo 'int opt(void) { return 1; }' > opt.c; echo 'int opt(void); int uses(void) { return opt(); }' > st.c
 $t -B"$b" -c opt.c && $t -ar rcs opt.a opt.o
@@ -105,6 +110,11 @@ echo 'int l1(void) { return 1; }' > a_name_of_16_ch.c; echo 'int l2(void) { retu
 ln="a_name_of_16_ch.o opt.o a_much_longer_name_than_fits.o a_much_longer_name_that_fits.o"; for f in $ln; do $t -B"$b" -c ${f%.o}.c; done; $t -ar rcs long.a $ln
 [ "$($t -ar t long.a | tr '\n' ' ')" = "$ln " ] || { echo "WRONG: long names: $($t -ar t long.a)"; bad=1; }
 yes "an archive with long names" all.c long.a; yes "all of it" all.c -Wl,-whole-archive long.a
+printf '%s\n' $ln > names; printf 'opt.o "a b.o"\n@names2' > names1; echo put.o > names2; cp b.c 'a b.c'; $t -B"$b" -c 'a b.c' -o 'a b.o'
+$t -ar rcs listed.a @names && cmp listed.a long.a || { echo "WRONG: an archive of files in a list"; bad=1; }
+rm listed.a; $t -ar rcs listed.a @names1 only.o; [ "$($t -ar t listed.a | tr '\n' ' ')" = "opt.o a b.o put.o only.o " ] || { echo "WRONG: a list in a list: $($t -ar t listed.a)"; bad=1; }
+echo -ar > names3; if $t -w @names3 @names > log 2>&1 || ! grep -q "cannot parse -ar here" log; then echo "WRONG: -ar behind another option: $(cat log)"; bad=1; fi
+if $t -ar rcs listed.a @none > log 2>&1 || ! grep -q "'none' not found" log; then echo "WRONG: a list that isn't there: $(cat log)"; bad=1; fi
 mkdir lx; (cd lx; $t -ar x ../long.a; for f in $ln; do cmp $f ../$f; done) || { echo "WRONG: long names, extracted"; bad=1; }
 if ar --version > /dev/null 2>&1; then
     [ "$(ar t long.a | tr '\n' ' ')" = "$ln " ] || { echo "WRONG: long names, read by GNU ar"; bad=1; }

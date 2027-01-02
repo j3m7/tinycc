@@ -1972,6 +1972,20 @@ static void args_parser_add_file(TCCState *s, const char* filename, int filetype
         ++s->nb_libraries;
 }
 
+/* the arguments in the file argv[optind], "@<name>", put in its place */
+static int insert_listfile(TCCState *s1, char ***pargv, int *pargc, int optind)
+{
+    const char *name = (*pargv)[optind] + 1;
+    char *p;
+    int fd = open(name, O_RDONLY | O_BINARY);
+    if (fd < 0)
+        return tcc_error_noabort("listfile '%s' not found", name);
+    p = tcc_load_text(fd);
+    insert_args(s1, pargv, pargc, optind, p, 0);
+    close(fd), tcc_free(p);
+    return 0;
+}
+
 /* using * to argc/argv to let "tcc -ar" benefit from @listfile expansion */
 PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
 {
@@ -1988,13 +2002,8 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
     while (optind < argc) {
         r = argv[optind];
         if (r[0] == '@' && r[1] != '\0') { /* read @listfile */
-            int fd; char *p;
-            fd = open(++r, O_RDONLY | O_BINARY);
-            if (fd < 0)
-                return tcc_error_noabort("listfile '%s' not found", r);
-            p = tcc_load_text(fd);
-            insert_args(s1, &argv, &argc, optind, p, 0);
-            close(fd), tcc_free(p);
+            if (insert_listfile(s1, &argv, &argc, optind) < 0)
+                return -1;
             continue;
         }
         optind++;
@@ -2369,6 +2378,12 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             x = OPT_IMPDEF;
             goto extra_action;
         case TCC_OPTION_ar:
+            /* tcc_tool_ar() knows no list files; where -ar is refused below, r is still needed */
+            for (x = optind; empty && argv[0] && x < argc; )
+                if (argv[x][0] != '@' || argv[x][1] == '\0')
+                    x++;
+                else if (insert_listfile(s1, &argv, &argc, x) < 0)
+                    return -1;
             x = OPT_AR;
         extra_action:
             if (NULL == argv[0]) /* from tcc_set_options() */

@@ -2163,7 +2163,11 @@ ST_FUNC void tccelf_add_crtend(TCCState *s1)
         tcc_add_crt(s1, "crtend_so.o");
     else
         tcc_add_crt(s1, "crtend_android.o");
-#elif !defined TCC_TARGET_THUMB
+#elif defined TCC_TARGET_THUMB
+    /* what SOS wants a library to say about itself, if none of its files does */
+    if (s1->shared_lib && !have_section(s1, SOS_NOTE))
+        tcc_add_crt(s1, "lib_note.o");
+#else
     tcc_add_crt(s1, "crtn.o");
 #endif
 }
