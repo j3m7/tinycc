@@ -56,6 +56,17 @@ no "a shared library of one part" "needs -mfdpic" -shared a.c
 printf '.text\n.global armf\n.type armf, %%function\narmf: .word 0xe12fff1e\n' > arm.S
 echo 'void armf(void); void g(void) { armf(); }' > arm1.c; echo 'void armf(void); void (*p)(void) = armf;' > arm2.c; echo 'void armf(void); void *g(void) { return armf; }' > arm3.c
 sed -i 's/^armf:/.arm\n&/' arm.S; if arm-none-eabi-as -o arm.o arm.S 2> /dev/null; then for n in 1 2 3; do no "ARM code, use $n" "is ARM code" arm$n.c arm.o; done; else echo "(no GNU assembler: ARM code not tried)"; fi
+# a library has its file's SHA-256 in its note, made with zeros there, whatever the file's length; what the source has there doesn't count
+printf '.section .note.sos, "a"\n.word 4, 44, 1, 0x00534f53, 1, 0, 0\n.space 32, 7\n' > lib.S; i=0; lengths=
+while [ $i -lt 64 ]; do
+    echo "const char n$i[$((i * 4 + 1))] = \"x\";" > l.c
+    $t -B"$b" -nostdlib -mfdpic -shared -Wl,-soname=l.so -o l.so l.c lib.S > log 2>&1 || { echo "WRONG: a library: $(cat log)"; bad=1; break; }
+    at=$(($(LC_ALL=C grep -abo 'SOS' l.so | head -n 1 | cut -d: -f1) + 16)); size=$(wc -c < l.so); lengths="$lengths $((size % 64))"
+    { head -c $at l.so; head -c 32 /dev/zero; tail -c +$((at + 33)) l.so; } > zeros
+    [ "$(od -An -v -tx1 -j$at -N32 l.so | tr -d ' \n')" = "$(sha256sum < zeros | cut -d' ' -f1)" ] || { echo "WRONG: the SHA-256 of a library of $size bytes"; bad=1; }
+    i=$((i + 1))
+done
+[ "$(echo "$lengths" | tr ' ' '\n' | sort -u | grep -c .)" = 16 ] || { echo "WRONG: not each length of the last block was tried:$lengths"; bad=1; }
 # names wanted weakly
 echo 'int opt(void) __attribute__((weak)); int has(void) { return opt != 0; }' > wk.c; echo 'int opt(void) { return 1; }' > opt.c; echo 'int opt(void); int uses(void) { return opt(); }' > st.c
 $t -B"$b" -c opt.c && $t -ar rcs opt.a opt.o
