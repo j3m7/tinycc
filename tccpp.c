@@ -1817,10 +1817,12 @@ static int pragma_parse(TCCState *s1)
             dynarray_add(&s1->pragma_libs, &s1->nb_pragma_libs, p);
         } else {
             if (t == TOK_option) {
-                int runs_lines = s1->runs_lines;
+                int runs_lines = s1->runs_lines, uses_ssh = s1->uses_ssh;
                 tcc_set_options(s1, p);
                 if (s1->runs_lines != runs_lines) /* whoever builds a program says so, not its source */
                     tcc_error("-runs-lines is for the command line, not for '#pragma comment'");
+                if (s1->uses_ssh != uses_ssh)
+                    tcc_error("-uses-ssh is for the command line, not for '#pragma comment'");
             }
             tcc_free(p);
         }

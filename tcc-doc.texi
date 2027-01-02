@@ -314,6 +314,10 @@ For Thumb: mark a program for SOS as one that may have SOS run command lines
 for it. The mark is a bit in its note, @code{.note.sos}; SOS refuses such a
 call from any other program. Say it when linking. Not for a shared library.
 
+@item -uses-ssh
+For Thumb: the same for one that may have SOS log in to other machines over SSH
+for it, with another bit of the note.
+
 @item -mno-fdpic
 For Thumb: code and data in one piece. With @option{-mfdpic} they lie at any
 distance, and whoever starts the program sets @code{r9} to where its data is.

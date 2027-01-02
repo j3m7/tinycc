@@ -789,6 +789,7 @@ struct TCCState {
     unsigned stack_size, heap_size; /* wishes of a program for SOS, or 0 */
     unsigned char private_code; /* no copy of this file's code is to be written to flash */
     unsigned char runs_lines; /* this program may run command lines */
+    unsigned char uses_ssh; /* this program may log in to other machines */
     unsigned char register_locals; /* -fregister-locals: the default */
     unsigned char fdpic; /* -mfdpic: code and data lie apart, r9 leads to the data */
     unsigned char fdpic_said; /* by an option, so it isn't the default */

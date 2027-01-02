@@ -44,7 +44,14 @@ no "the other mark with -static" "not with -static" -runs-lines -static a.c; no 
 no "the other mark with -shared" "not with -shared" -mfdpic -shared -Wl,-soname=a.so -runs-lines a.c
 $t -B"$b" -runs-lines -c a.c -o pa.o 2> log; grep -q "say it again when linking" log || { echo "WRONG: no word about the other mark with -c: $(cat log)"; bad=1; }
 { echo '#pragma comment(option, "-runs-lines")'; cat a.c; } > pragma.c; no "the other mark from a source" "for the command line" pragma.c
-sed -i '/note/,$d' start.S; no "the other mark without a note" "note.sos" -runs-lines a.c; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c; no "the mark without a note" "note.sos" -private-code a.c
+# and of one that may log in to other machines
+yes "the third mark" -uses-ssh -heap-size=0x5000 a.c; [ "$(third)" = " 00005000 10000000" ] || { echo "WRONG: the third mark: $(third)"; bad=1; }
+yes "all marks" -uses-ssh -runs-lines -private-code a.c; [ "$(third)" = " 00000000 70000000" ] || { echo "WRONG: all marks: $(third)"; bad=1; }
+no "the third mark with -static" "not with -static" -uses-ssh -static a.c; no "the third mark with -r" "not with -r" -uses-ssh -r a.c
+no "the third mark with -shared" "not with -shared" -mfdpic -shared -Wl,-soname=a.so -uses-ssh a.c
+$t -B"$b" -uses-ssh -c a.c -o pa.o 2> log; grep -q "say it again when linking" log || { echo "WRONG: no word about the third mark with -c: $(cat log)"; bad=1; }
+{ echo '#pragma comment(option, "-uses-ssh")'; cat a.c; } > pragma.c; no "the third mark from a source" "for the command line" pragma.c
+sed -i '/note/,$d' start.S; no "the third mark without a note" "note.sos" -uses-ssh a.c; no "the other mark without a note" "note.sos" -runs-lines a.c; no "the heap's size without a note" "note.sos" -heap-size=0x5000 a.c; no "the mark without a note" "note.sos" -private-code a.c
 # what the system would refuse is refused here
 printf '.text\n.global _start\n.type _start, %%function\n_start: b .\n' > start.S
 echo 'char a[0x60000000], b[0x60000000], c[0x40000000];' > big.c; no "3.5 GB in a file" "too large" big.c

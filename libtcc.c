@@ -1035,6 +1035,17 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
         if (output_type == TCC_OUTPUT_OBJ)
             tcc_warning("-runs-lines marks programs: an object file doesn't keep it, say it again when linking");
     }
+    if (s->uses_ssh) {
+        TCCState *s1 = s;
+        if (s->shared_lib)
+            return tcc_error_noabort("-uses-ssh marks programs: not with -shared");
+        if (output_type == TCC_OUTPUT_EXE && s->static_link)
+            return tcc_error_noabort("-uses-ssh marks programs that lie anywhere: not with -static");
+        if (output_type == TCC_OUTPUT_OBJ && s->option_r)
+            return tcc_error_noabort("-uses-ssh marks programs: say it when they are linked, not with -r");
+        if (output_type == TCC_OUTPUT_OBJ)
+            tcc_warning("-uses-ssh marks programs: an object file doesn't keep it, say it again when linking");
+    }
     if (output_type == TCC_OUTPUT_EXE && !s->static_link)
         s->static_link = s->static_pie = 1;
 #endif
@@ -1663,6 +1674,7 @@ enum {
     TCC_OPTION_heap_size,
     TCC_OPTION_private_code,
     TCC_OPTION_runs_lines,
+    TCC_OPTION_uses_ssh,
     TCC_OPTION_std,
     TCC_OPTION_shared,
     TCC_OPTION_soname,
@@ -1753,6 +1765,7 @@ static const TCCOption tcc_options[] = {
     { "heap-size=", TCC_OPTION_heap_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "private-code", TCC_OPTION_private_code, 0 },
     { "runs-lines", TCC_OPTION_runs_lines, 0 },
+    { "uses-ssh", TCC_OPTION_uses_ssh, 0 },
 #endif
     { "std", TCC_OPTION_std, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP },
     { "shared", TCC_OPTION_shared, 0 },
@@ -2119,6 +2132,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             break;
         case TCC_OPTION_runs_lines:
             s->runs_lines = 1;
+            break;
+        case TCC_OPTION_uses_ssh:
+            s->uses_ssh = 1;
             break;
         case TCC_OPTION_std:
             if (strcmp(optarg, "=c11") == 0 || strcmp(optarg, "=gnu11") == 0)
